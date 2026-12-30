@@ -57,8 +57,8 @@
 </main>
 
 <script>
-// Paste your Apps Script web app URL (ends with /exec) between the quotes
-const API_URL = 'https://script.google.com/macros/s/AKfycbzZvDcPcJ8IkuAgMoKvpj9fN_MtJ0JqE2kHK0v86Qrgp2Qzob6Hnig6XoD8xflSz606Jg/exec';
+// Injected from GitHub Actions secrets when building the Pages site.
+const API_URL = '__API_URL__';
 
 const $ = id => document.getElementById(id);
 let user = null, books = [], busy = false, serverToday = "";

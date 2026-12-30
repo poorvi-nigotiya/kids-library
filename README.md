@@ -7,7 +7,7 @@ Adds author, genre, language, recommended age and short description; owner-only 
 1. Back up your Google Sheet (File > Make a copy) and keep the original Apps Script and HTML.
 2. Open the original Sheet > Extensions > Apps Script. Replace the script contents with the included code.gs. Save. Keep your script property PASSCODE and set the project timezone to Asia/Kolkata (or your community's timezone).
 3. Update your existing web app deployment to a new version (Deploy > Manage deployments > Edit > New version > Deploy). Keep Execute as Me and Access Anyone, as in the original setup. If deploying anew, copy the new /exec URL. Never put PASSCODE in live HTML.
-4. The existing Apps Script /exec URL is preserved in index.html. Change it only if you created a different deployment. Merge the upgrade branch into main after testing and updating Apps Script. The demo is for testing only; it contains fictional sample data and does not call the live backend.
+4. Deploy the frontend through the GitHub Actions workflow. API URLs are supplied by repository secrets, not edited in source code. Promote staging to main only after testing and updating the production Apps Script.
 5. Load the site and sign in. The first authorized request migrates the Books sheet automatically. Test with disposable books and two separate logins before asking children to use it.
 
 ## Migration
@@ -52,11 +52,26 @@ A tiny book-sharing app for the apartment. Cost: free.
 7. Copy the web app URL (ends with `/exec`).
 
 ### 2. Web page on GitHub Pages
-1. In `index.html`, set `API_URL` to the web app URL.
-2. Create a **public** GitHub repository and upload `index.html`.
-3. **Settings > Pages**: *Deploy from a branch*, branch `main`, folder `/ (root)`, then Save.
-4. After a minute or two your link appears: `https://<username>.github.io/<repo>/`
+Follow the one-time staging and production configuration below.
 
 ### 3. Share
 Send parents the link and the secret code.
 
+
+## Staging and production (one-time setup)
+
+The Pages workflow builds both branches in one deployment: `main` at
+`https://poorvi-nigotiya.github.io/kids-library/`, and `staging` at
+`https://poorvi-nigotiya.github.io/kids-library/staging/`.
+Only the public index pages are included in the generated site.
+
+1. Keep your original production Google Sheet and Apps Script deployment. Create a separate test Google Sheet and test Apps Script deployment with its own PASSCODE. Use fictional test records.
+2. Repository Settings > Secrets and variables > Actions > New repository secret:
+   * `PRODUCTION_API_URL`: production web app /exec URL.
+   * `STAGING_API_URL`: test web app /exec URL.
+3. Repository Settings > Pages > Build and deployment > Source: GitHub Actions.
+4. Repository Settings > Environments > github-pages: allow both main and staging as deployment branches (create environment if needed). Keep other branches excluded. If the initial staging workflow failed before setup, re-run it in Actions after configuring both secrets and Pages. Manual workflow dispatch becomes available once the workflow is on main.
+5. The workflow requires two distinct valid Apps Script URLs and fails without deploying if either is missing or invalid. It builds both sites together to avoid a staging push replacing production. Staging has its own saved login and a visible test banner.
+6. Merge future feature branches into staging, test the staging URL, update the production Apps Script version when code.gs changes, then merge staging into main. Both URLs remain fixed. Apps Script backend updates still need a saved/new version on the corresponding deployment; frontend-only changes do not.
+
+The endpoint is kept out of newly committed source and injected during the build, but it **is visible to users in the delivered HTML/network requests** because this is a static client. Do not treat it as an authentication secret. The real PASSCODE stays inside each Apps Script's Script Properties. A previously committed endpoint remains in Git history. Do not store service credentials in the frontend. Staging and production share an origin; they use separate login keys but paths do not provide a security boundary.
