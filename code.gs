@@ -10,7 +10,7 @@ const AGES = ['0–3', '4–6', '7–9', '10–12', '13+', 'All Ages'];
 
 function doPost(e) {
   const lock = LockService.getScriptLock();
-  let locked = false, sheet = null;
+  let locked = false, sheet = null, readers = null;
   try {
     const req = JSON.parse(e.postData.contents);
     const passcode = PropertiesService.getScriptProperties().getProperty('PASSCODE');
@@ -21,14 +21,15 @@ function doPost(e) {
     lock.waitLock(20000);
     locked = true;
     sheet = getSheet();
-    if (req.action !== 'list') handle(sheet, req, user);
+    readers = syncReaders(getReadersSheet(), readBooks(sheet), user);
+    if (req.action !== 'list') handle(sheet, req, user, readers);
     SpreadsheetApp.flush(); // commit writes before releasing the script-wide lock
-    return reply({ books: readBooks(sheet), today: today() });
+    return reply({ books: readBooks(sheet), readers, today: today() });
   } catch (err) {
     const result = { error: err.message };
     // Refresh stale cards after an authorized request fails, without leaking data on failed login.
     if (locked && sheet) {
-      try { SpreadsheetApp.flush(); result.books = readBooks(sheet); result.today = today(); } catch (_) {}
+      try { SpreadsheetApp.flush(); result.books = readBooks(sheet); result.today = today(); if (readers) result.readers = readers; } catch (_) {}
     }
     return reply(result);
   } finally {
@@ -47,7 +48,7 @@ function details(req) {
   return { title, author, genre, language, recommendedAge, description };
 }
 
-function handle(sheet, req, user) {
+function handle(sheet, req, user, readers) {
   if (req.action === 'add') {
     const book = Object.assign({
       id: Utilities.getUuid(), ownerName: user.name, ownerFlat: user.flat,
@@ -70,10 +71,11 @@ function handle(sheet, req, user) {
     if (lending && !isOwner) throw new Error('Only the owner can mark this book as borrowed');
     if (!lending && isOwner) throw new Error('This is your own book');
     if (blocked) throw new Error('Someone has already borrowed this book');
+    const selected = readerIdentity(req.borrowerName, req.borrowerFlat);
     const borrower = lending
-      ? { name: clean(req.borrowerName, 30), flat: clean(req.borrowerFlat, 10).toUpperCase().replace(/\s/g, '') }
+      ? readers.find(reader => readerKey(reader) === readerKey(selected))
       : user;
-    if (!borrower.name || !borrower.flat) throw new Error("Enter the borrower's name and flat number");
+    if (!borrower) throw new Error('Select an existing reader. Ask them to sign in first if they are missing.');
     if (same(borrower, book.ownerName, book.ownerFlat)) throw new Error('The owner cannot borrow their own book');
     if (!validDate(req.from) || !validDate(req.to) || req.from < today() || req.to < req.from) {
       throw new Error('Please check the dates');
@@ -95,6 +97,57 @@ function handle(sheet, req, user) {
     throw new Error('Unknown action');
   }
   writeRow(sheet, row, HEADERS.map(h => book[h]));
+}
+
+// Directory contains identities only, not loan or login history.
+function readerIdentity(name, flat) {
+  return { name: clean(name, 30), flat: clean(flat, 10).toUpperCase().replace(/\s/g, '') };
+}
+function readerKey(reader) {
+  return JSON.stringify([reader.name.toLowerCase(), reader.flat]);
+}
+function getReadersSheet() {
+  const file = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = file.getSheetByName('Readers');
+  if (!sheet) sheet = file.insertSheet('Readers');
+  if (sheet.getMaxColumns() < 2) sheet.insertColumnsAfter(sheet.getMaxColumns(), 2 - sheet.getMaxColumns());
+  if (!sheet.getLastRow()) {
+    sheet.getRange(1, 1, 1, 2).setNumberFormat('@').setValues([['name', 'flat']]);
+  } else {
+    const header = sheet.getRange(1, 1, 1, 2).getDisplayValues()[0];
+    if (header[0] !== 'name' || header[1] !== 'flat') {
+      throw new Error('Unexpected Readers sheet headers. Expected name and flat.');
+    }
+  }
+  return sheet;
+}
+function syncReaders(sheet, books, user) {
+  const count = sheet.getLastRow() - 1;
+  const existing = count > 0 ? sheet.getRange(2, 1, count, 2).getDisplayValues() : [];
+  const directory = new Map();
+  for (const [name, flat] of existing) {
+    const reader = readerIdentity(name, flat);
+    if (reader.name && reader.flat) directory.set(readerKey(reader), reader);
+  }
+  const additions = [];
+  const add = (reader) => {
+    if (!reader.name || !reader.flat || directory.has(readerKey(reader))) return;
+    directory.set(readerKey(reader), reader);
+    additions.push([reader.name, reader.flat]);
+  };
+  // Seed from current book ownership and active loans, then remember the authenticated reader.
+  for (const book of books) {
+    add(readerIdentity(book.ownerName, book.ownerFlat));
+    add(readerIdentity(book.borrowerName, book.borrowerFlat));
+  }
+  add(readerIdentity(user.name, user.flat));
+  if (additions.length) {
+    const start = sheet.getLastRow() + 1;
+    const last = start + additions.length - 1;
+    if (last > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), last - sheet.getMaxRows());
+    sheet.getRange(start, 1, additions.length, 2).setNumberFormat('@').setValues(additions);
+  }
+  return [...directory.values()].sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
 }
 
 function today() {

@@ -61,7 +61,7 @@
 // Browser-only test adapter for the actual Apps Script logic. No live data or password.
 const demoFetch = (() => {
   const KEY = 'book-library-phase1-demo-data';
-  let memory = null, rows = [], held = false;
+  let memory = null, readerMemory = [], rows = [], readerRows = [], held = false;
   const localDay = (offset=0) => {
     const d = new Date(); d.setDate(d.getDate()+offset);
     d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); return d.toISOString().slice(0,10);
@@ -76,23 +76,27 @@ const demoFetch = (() => {
     ];
   }
   function load() { try { return JSON.parse(localStorage.getItem(KEY)) || memory || seed(); } catch (_) { return memory || seed(); } }
-  function persist() { memory=rows; try { localStorage.setItem(KEY,JSON.stringify(rows)); } catch (_) {} }
-  const sheet = {
-    getLastRow: ()=>rows.length, getLastColumn: ()=>Math.max(...rows.map(r=>r.length),0),
-    getMaxColumns:()=>26,getMaxRows:()=>100000,insertColumnsAfter(){},insertRowsAfter(){},
-    deleteRow(r){rows.splice(r-1,1);},
-    getRange(r,c,h,w) {
-      const range = {
-        getDisplayValues:()=>Array.from({length:h},(_,i)=>Array.from({length:w},(_,j)=>String(rows[r+i-1]?.[c+j-1]??''))),
-        isBlank:()=>range.getDisplayValues().flat().every(v=>v===''),
-        setNumberFormat:()=>range,
-        setValues(values){ for(let i=0;i<h;i++){rows[r+i-1]??=[];for(let j=0;j<w;j++)rows[r+i-1][c+j-1]=values[i][j];}return range; }
-      };return range;
-    }
-  };
+  function loadReaders() { try { return JSON.parse(localStorage.getItem(KEY+'-readers')) || readerMemory; } catch (_) { return readerMemory; } }
+  function persist() { memory=rows; readerMemory=readerRows; try { localStorage.setItem(KEY,JSON.stringify(rows)); localStorage.setItem(KEY+'-readers',JSON.stringify(readerRows)); } catch (_) {} }
+  function makeSheet(getRows) {
+    return {
+      getLastRow: ()=>getRows().length, getLastColumn: ()=>Math.max(...getRows().map(r=>r.length),0),
+      getMaxColumns:()=>26,getMaxRows:()=>100000,insertColumnsAfter(){},insertRowsAfter(){},
+      deleteRow(r){getRows().splice(r-1,1);},
+      getRange(r,c,h,w) {
+        const range = {
+          getDisplayValues:()=>Array.from({length:h},(_,i)=>Array.from({length:w},(_,j)=>String(getRows()[r+i-1]?.[c+j-1]??''))),
+          isBlank:()=>range.getDisplayValues().flat().every(v=>v===''),
+          setNumberFormat:()=>range,
+          setValues(values){ const data=getRows(); for(let i=0;i<h;i++){data[r+i-1]??=[];for(let j=0;j<w;j++)data[r+i-1][c+j-1]=values[i][j];}return range; }
+        };return range;
+      }
+    };
+  }
+  const sheet = makeSheet(()=>rows), readersSheet = makeSheet(()=>readerRows);
   const LockService = {getScriptLock:()=>({waitLock(){if(held)throw Error('Please retry');held=true;},releaseLock(){held=false;}})};
   const PropertiesService = {getScriptProperties:()=>({getProperty:()=> '1234'})};
-  const SpreadsheetApp = {getActiveSpreadsheet:()=>({getSheetByName:()=>sheet,insertSheet:()=>sheet}),flush:persist};
+  const SpreadsheetApp = {getActiveSpreadsheet:()=>({getSheetByName:name=>name==='Readers'?readersSheet:sheet,insertSheet:name=>name==='Readers'?readersSheet:sheet}),flush:persist};
   const Utilities = {getUuid:()=>globalThis.crypto?.randomUUID?.() || 'demo-'+Date.now()+'-'+Math.random(),formatDate:()=>localDay()};
   const Session = {getScriptTimeZone:()=> 'local'};
   const ContentService = {MimeType:{JSON:'json'},createTextOutput:text=>({setMimeType:()=>text})};
@@ -108,7 +112,7 @@ const AGES = ['0–3', '4–6', '7–9', '10–12', '13+', 'All Ages'];
 
 function doPost(e) {
   const lock = LockService.getScriptLock();
-  let locked = false, sheet = null;
+  let locked = false, sheet = null, readers = null;
   try {
     const req = JSON.parse(e.postData.contents);
     const passcode = PropertiesService.getScriptProperties().getProperty('PASSCODE');
@@ -119,14 +123,15 @@ function doPost(e) {
     lock.waitLock(20000);
     locked = true;
     sheet = getSheet();
-    if (req.action !== 'list') handle(sheet, req, user);
+    readers = syncReaders(getReadersSheet(), readBooks(sheet), user);
+    if (req.action !== 'list') handle(sheet, req, user, readers);
     SpreadsheetApp.flush(); // commit writes before releasing the script-wide lock
-    return reply({ books: readBooks(sheet), today: today() });
+    return reply({ books: readBooks(sheet), readers, today: today() });
   } catch (err) {
     const result = { error: err.message };
     // Refresh stale cards after an authorized request fails, without leaking data on failed login.
     if (locked && sheet) {
-      try { SpreadsheetApp.flush(); result.books = readBooks(sheet); result.today = today(); } catch (_) {}
+      try { SpreadsheetApp.flush(); result.books = readBooks(sheet); result.today = today(); if (readers) result.readers = readers; } catch (_) {}
     }
     return reply(result);
   } finally {
@@ -145,7 +150,7 @@ function details(req) {
   return { title, author, genre, language, recommendedAge, description };
 }
 
-function handle(sheet, req, user) {
+function handle(sheet, req, user, readers) {
   if (req.action === 'add') {
     const book = Object.assign({
       id: Utilities.getUuid(), ownerName: user.name, ownerFlat: user.flat,
@@ -168,10 +173,11 @@ function handle(sheet, req, user) {
     if (lending && !isOwner) throw new Error('Only the owner can mark this book as borrowed');
     if (!lending && isOwner) throw new Error('This is your own book');
     if (blocked) throw new Error('Someone has already borrowed this book');
+    const selected = readerIdentity(req.borrowerName, req.borrowerFlat);
     const borrower = lending
-      ? { name: clean(req.borrowerName, 30), flat: clean(req.borrowerFlat, 10).toUpperCase().replace(/\s/g, '') }
+      ? readers.find(reader => readerKey(reader) === readerKey(selected))
       : user;
-    if (!borrower.name || !borrower.flat) throw new Error("Enter the borrower's name and flat number");
+    if (!borrower) throw new Error('Select an existing reader. Ask them to sign in first if they are missing.');
     if (same(borrower, book.ownerName, book.ownerFlat)) throw new Error('The owner cannot borrow their own book');
     if (!validDate(req.from) || !validDate(req.to) || req.from < today() || req.to < req.from) {
       throw new Error('Please check the dates');
@@ -193,6 +199,57 @@ function handle(sheet, req, user) {
     throw new Error('Unknown action');
   }
   writeRow(sheet, row, HEADERS.map(h => book[h]));
+}
+
+// Directory contains identities only, not loan or login history.
+function readerIdentity(name, flat) {
+  return { name: clean(name, 30), flat: clean(flat, 10).toUpperCase().replace(/\s/g, '') };
+}
+function readerKey(reader) {
+  return JSON.stringify([reader.name.toLowerCase(), reader.flat]);
+}
+function getReadersSheet() {
+  const file = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = file.getSheetByName('Readers');
+  if (!sheet) sheet = file.insertSheet('Readers');
+  if (sheet.getMaxColumns() < 2) sheet.insertColumnsAfter(sheet.getMaxColumns(), 2 - sheet.getMaxColumns());
+  if (!sheet.getLastRow()) {
+    sheet.getRange(1, 1, 1, 2).setNumberFormat('@').setValues([['name', 'flat']]);
+  } else {
+    const header = sheet.getRange(1, 1, 1, 2).getDisplayValues()[0];
+    if (header[0] !== 'name' || header[1] !== 'flat') {
+      throw new Error('Unexpected Readers sheet headers. Expected name and flat.');
+    }
+  }
+  return sheet;
+}
+function syncReaders(sheet, books, user) {
+  const count = sheet.getLastRow() - 1;
+  const existing = count > 0 ? sheet.getRange(2, 1, count, 2).getDisplayValues() : [];
+  const directory = new Map();
+  for (const [name, flat] of existing) {
+    const reader = readerIdentity(name, flat);
+    if (reader.name && reader.flat) directory.set(readerKey(reader), reader);
+  }
+  const additions = [];
+  const add = (reader) => {
+    if (!reader.name || !reader.flat || directory.has(readerKey(reader))) return;
+    directory.set(readerKey(reader), reader);
+    additions.push([reader.name, reader.flat]);
+  };
+  // Seed from current book ownership and active loans, then remember the authenticated reader.
+  for (const book of books) {
+    add(readerIdentity(book.ownerName, book.ownerFlat));
+    add(readerIdentity(book.borrowerName, book.borrowerFlat));
+  }
+  add(readerIdentity(user.name, user.flat));
+  if (additions.length) {
+    const start = sheet.getLastRow() + 1;
+    const last = start + additions.length - 1;
+    if (last > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), last - sheet.getMaxRows());
+    sheet.getRange(start, 1, additions.length, 2).setNumberFormat('@').setValues(additions);
+  }
+  return [...directory.values()].sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
 }
 
 function today() {
@@ -269,7 +326,7 @@ function reply(data) {
 }
 
   return async (_url, options) => {
-    rows=load();
+    rows=load(); readerRows=loadReaders();
     const result=JSON.parse(doPost({postData:{contents:options.body}}));
     return {json:async()=>result};
   };
@@ -280,7 +337,7 @@ function reply(data) {
 const API_URL = 'local-demo';
 
 const $ = id => document.getElementById(id);
-let user = null, books = [], busy = false, serverToday = "";
+let user = null, books = [], readers = [], busy = false, serverToday = "";
 
 try { user = JSON.parse(localStorage.getItem('library-phase1-demo-user')); } catch (e) {}
 
@@ -292,7 +349,10 @@ async function call(action, extra = {}) {
   try {
     const res = await demoFetch(API_URL, { method: 'POST', body: JSON.stringify({ ...user, ...extra, action }) });
     const data = await res.json();
-    if (Array.isArray(data.books)) books = data.books;
+    if (Array.isArray(data.books)) {
+      books = data.books;
+      readers = Array.isArray(data.readers) ? data.readers : readersFromBooks(books);
+    }
     if (data.today) serverToday = data.today;
     if (data.error) throw new Error(data.error);
     if (!Array.isArray(data.books)) throw new Error('Invalid library response');
@@ -309,6 +369,18 @@ async function call(action, extra = {}) {
   }
 }
 
+// The API supplies the directory; use current book identities as a compatibility fallback.
+function readersFromBooks(list) {
+  const unique = new Map();
+  for (const b of list) {
+    for (const [name, flat] of [[b.ownerName, b.ownerFlat], [b.borrowerName, b.borrowerFlat]]) {
+      if (!name || !flat) continue;
+      const key = JSON.stringify([name.toLowerCase(), flat.toUpperCase().replace(/\s/g, '')]);
+      if (!unique.has(key)) unique.set(key, { name, flat });
+    }
+  }
+  return [...unique.values()];
+}
 // Builds elements with textContent, so book names can never run as code
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -417,26 +489,32 @@ function card(book) {
     box.append(button('Remove', () => confirm(`Remove "${book.title}"?`) && call('remove', { id: book.id }), 'light'));
   }
 
-  const open = button(mine ? 'Mark as borrowed' : 'Borrow', () => { form.hidden = false; open.hidden = true; });
+  const open = button(mine ? 'Mark as borrowed' : 'Borrow', () => {
+    from.value = from.min = to.min = today();
+    to.value = '';
+    form.hidden = false;
+    open.hidden = true;
+  });
   const form = el('form');
   form.hidden = true;
-  const borrowerName = el('input'), borrowerFlat = el('input');
+  const borrowerSelect = el('select');
+  const choices = readers.filter(reader => !isMe(reader.name, reader.flat))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
   if (mine) {
-    borrowerName.name = 'borrowerName';
-    borrowerName.maxLength = 30;
-    borrowerName.required = true;
-    borrowerName.autocomplete = 'off';
-    borrowerName.placeholder = 'e.g. Anaya';
-    borrowerFlat.name = 'borrowerFlat';
-    borrowerFlat.maxLength = 10;
-    borrowerFlat.required = true;
-    borrowerFlat.autocomplete = 'off';
-    borrowerFlat.placeholder = 'e.g. A-304';
-    const nameLabel = el('label', "Borrower's name *", 'details-field');
-    const flatLabel = el('label', "Borrower's flat number *", 'details-field');
-    nameLabel.append(borrowerName);
-    flatLabel.append(borrowerFlat);
-    form.append(nameLabel, flatLabel);
+    borrowerSelect.name = 'borrower';
+    borrowerSelect.required = true;
+    const placeholder = el('option', 'Select a borrower');
+    placeholder.value = '';
+    borrowerSelect.append(placeholder);
+    choices.forEach((reader, i) => {
+      const option = el('option', reader.name + ' · ' + reader.flat);
+      option.value = String(i);
+      borrowerSelect.append(option);
+    });
+    const label = el('label', 'Borrower *', 'details-field');
+    label.append(borrowerSelect);
+    form.append(label);
+    if (!choices.length) form.append(el('p', 'No other readers yet. Ask them to sign in, then tap Refresh.'));
   }
 
   const from = el('input'), to = el('input');
@@ -453,7 +531,12 @@ function card(book) {
   form.onsubmit = e => {
     e.preventDefault();
     const payload = { id: book.id, from: from.value, to: to.value };
-    if (mine) Object.assign(payload, { borrowerName: borrowerName.value, borrowerFlat: borrowerFlat.value });
+    if (mine) {
+      if (borrowerSelect.value === '') return;
+      const selected = choices[Number(borrowerSelect.value)];
+      if (!selected) return;
+      Object.assign(payload, { borrowerName: selected.name, borrowerFlat: selected.flat });
+    }
     call(mine ? 'lend' : 'borrow', payload);
   };
   box.append(open, form);
@@ -494,11 +577,11 @@ $('search').oninput = render;
 $('search').form.onsubmit = e => e.preventDefault();
 $('logout').onclick = () => {
   try { localStorage.removeItem('library-phase1-demo-user'); } catch (e) {}
-  user = null; books = []; serverToday = ''; $('login').reset(); $('add-container').querySelector('form').reset(); $('add-panel').open = false; $('search').value = ''; $('msg').textContent = ''; render();
+  user = null; books = []; readers = []; serverToday = ''; $('login').reset(); $('add-container').querySelector('form').reset(); $('add-panel').open = false; $('search').value = ''; $('msg').textContent = ''; render();
 };
 
 render();
-if (user) call('list').then(ok => { if (!ok) { user = null; books = []; try { localStorage.removeItem('library-phase1-demo-user'); } catch (_) {} render(); } });
+if (user) call('list').then(ok => { if (!ok) { user = null; books = []; readers = []; try { localStorage.removeItem('library-phase1-demo-user'); } catch (_) {} render(); } });
 </script>
 </body>
 </html>

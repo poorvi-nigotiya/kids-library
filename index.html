@@ -61,7 +61,7 @@
 const API_URL = '__API_URL__';
 
 const $ = id => document.getElementById(id);
-let user = null, books = [], busy = false, serverToday = "";
+let user = null, books = [], readers = [], busy = false, serverToday = "";
 
 try { user = JSON.parse(localStorage.getItem('library-user')); } catch (e) {}
 
@@ -73,7 +73,10 @@ async function call(action, extra = {}) {
   try {
     const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ ...user, ...extra, action }) });
     const data = await res.json();
-    if (Array.isArray(data.books)) books = data.books;
+    if (Array.isArray(data.books)) {
+      books = data.books;
+      readers = Array.isArray(data.readers) ? data.readers : readersFromBooks(books);
+    }
     if (data.today) serverToday = data.today;
     if (data.error) throw new Error(data.error);
     if (!Array.isArray(data.books)) throw new Error('Invalid library response');
@@ -90,6 +93,18 @@ async function call(action, extra = {}) {
   }
 }
 
+// The API supplies the directory; use current book identities as a compatibility fallback.
+function readersFromBooks(list) {
+  const unique = new Map();
+  for (const b of list) {
+    for (const [name, flat] of [[b.ownerName, b.ownerFlat], [b.borrowerName, b.borrowerFlat]]) {
+      if (!name || !flat) continue;
+      const key = JSON.stringify([name.toLowerCase(), flat.toUpperCase().replace(/\s/g, '')]);
+      if (!unique.has(key)) unique.set(key, { name, flat });
+    }
+  }
+  return [...unique.values()];
+}
 // Builds elements with textContent, so book names can never run as code
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -198,26 +213,32 @@ function card(book) {
     box.append(button('Remove', () => confirm(`Remove "${book.title}"?`) && call('remove', { id: book.id }), 'light'));
   }
 
-  const open = button(mine ? 'Mark as borrowed' : 'Borrow', () => { form.hidden = false; open.hidden = true; });
+  const open = button(mine ? 'Mark as borrowed' : 'Borrow', () => {
+    from.value = from.min = to.min = today();
+    to.value = '';
+    form.hidden = false;
+    open.hidden = true;
+  });
   const form = el('form');
   form.hidden = true;
-  const borrowerName = el('input'), borrowerFlat = el('input');
+  const borrowerSelect = el('select');
+  const choices = readers.filter(reader => !isMe(reader.name, reader.flat))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
   if (mine) {
-    borrowerName.name = 'borrowerName';
-    borrowerName.maxLength = 30;
-    borrowerName.required = true;
-    borrowerName.autocomplete = 'off';
-    borrowerName.placeholder = 'e.g. Anaya';
-    borrowerFlat.name = 'borrowerFlat';
-    borrowerFlat.maxLength = 10;
-    borrowerFlat.required = true;
-    borrowerFlat.autocomplete = 'off';
-    borrowerFlat.placeholder = 'e.g. A-304';
-    const nameLabel = el('label', "Borrower's name *", 'details-field');
-    const flatLabel = el('label', "Borrower's flat number *", 'details-field');
-    nameLabel.append(borrowerName);
-    flatLabel.append(borrowerFlat);
-    form.append(nameLabel, flatLabel);
+    borrowerSelect.name = 'borrower';
+    borrowerSelect.required = true;
+    const placeholder = el('option', 'Select a borrower');
+    placeholder.value = '';
+    borrowerSelect.append(placeholder);
+    choices.forEach((reader, i) => {
+      const option = el('option', reader.name + ' · ' + reader.flat);
+      option.value = String(i);
+      borrowerSelect.append(option);
+    });
+    const label = el('label', 'Borrower *', 'details-field');
+    label.append(borrowerSelect);
+    form.append(label);
+    if (!choices.length) form.append(el('p', 'No other readers yet. Ask them to sign in, then tap Refresh.'));
   }
 
   const from = el('input'), to = el('input');
@@ -234,7 +255,12 @@ function card(book) {
   form.onsubmit = e => {
     e.preventDefault();
     const payload = { id: book.id, from: from.value, to: to.value };
-    if (mine) Object.assign(payload, { borrowerName: borrowerName.value, borrowerFlat: borrowerFlat.value });
+    if (mine) {
+      if (borrowerSelect.value === '') return;
+      const selected = choices[Number(borrowerSelect.value)];
+      if (!selected) return;
+      Object.assign(payload, { borrowerName: selected.name, borrowerFlat: selected.flat });
+    }
     call(mine ? 'lend' : 'borrow', payload);
   };
   box.append(open, form);
@@ -275,11 +301,11 @@ $('search').oninput = render;
 $('search').form.onsubmit = e => e.preventDefault();
 $('logout').onclick = () => {
   try { localStorage.removeItem('library-user'); } catch (e) {}
-  user = null; books = []; serverToday = ''; $('login').reset(); $('add-container').querySelector('form').reset(); $('add-panel').open = false; $('search').value = ''; $('msg').textContent = ''; render();
+  user = null; books = []; readers = []; serverToday = ''; $('login').reset(); $('add-container').querySelector('form').reset(); $('add-panel').open = false; $('search').value = ''; $('msg').textContent = ''; render();
 };
 
 render();
-if (user) call('list').then(ok => { if (!ok) { user = null; books = []; try { localStorage.removeItem('library-user'); } catch (_) {} render(); } });
+if (user) call('list').then(ok => { if (!ok) { user = null; books = []; readers = []; try { localStorage.removeItem('library-user'); } catch (_) {} render(); } });
 </script>
 </body>
 </html>
