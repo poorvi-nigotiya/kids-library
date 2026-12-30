@@ -368,6 +368,15 @@ body.guest-view .hero { padding-top:12px; }
 #book-detail-content .detail-status.free { background:#D9F2DF; color:#1D5C33; }
 #book-detail-content .detail-status.taken { background:#FFE3CC; color:#8A3D00; }
 @media (max-width:600px) { #guest-list .book-card { min-height:220px; } #list .book-card { min-height:266px; } }
+
+/* Searchable approved-flat picker; the list can scroll independently on mobile. */
+.flat-select-row { align-items:flex-start; }
+.flat-search-wrap { position:relative; flex:1; min-width:0; }
+#login-flat { width:100%; }
+#flat-options { position:absolute; top:calc(100% + 4px); left:0; right:0; z-index:25; max-height:220px; max-height:min(220px, 35vh); overflow:auto; overscroll-behavior:contain; background:var(--white); border:2px solid var(--line); border-radius:12px; box-shadow:var(--shadow); padding:4px; }
+#flat-options button { display:block; width:100%; border:0; border-radius:8px; min-height:44px; text-align:left; background:var(--white); color:var(--ink); padding:8px 12px; font-weight:400; }
+#flat-options button[aria-selected="true"], #flat-options button:not(:disabled):hover { background:#D9F2DF; color:var(--dark); box-shadow:none; }
+#flat-options .flat-empty { padding:8px 10px; margin:0; color:var(--muted); font-size:.9rem; }
 </style>
 </head>
 <body>
@@ -408,7 +417,10 @@ body.guest-view .hero { padding-top:12px; }
     <div class="details-field">
       <label for="login-flat">Flat number</label>
       <div class="flat-select-row">
-        <select id="login-flat" required><option value="">Select your flat</option></select>
+        <div id="flat-search-wrap" class="flat-search-wrap">
+          <input id="login-flat" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="flat-options" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Type or select your flat" maxlength="10" required>
+          <div id="flat-options" role="listbox" aria-label="Approved flat numbers" hidden></div>
+        </div>
         <button id="reload-flats" class="light" type="button" aria-label="Refresh flats" title="Refresh flats">↻</button>
       </div>
     </div>
@@ -523,6 +535,7 @@ const $ = id => document.getElementById(id);
 const STORAGE_KEY = 'library-user';
 let user = null, books = [], readers = [], accounts = [], busy = false, serverToday = "";
 let adminMode = false, changing = false, flats = [];
+let flatMenuOpen = false, flatMatches = [], flatActiveIndex = -1;
 let guestMode = "", catalog = [], catalogLoaded = false;
 let readerView = 'books';
 let guestStatus = 'all', readerStatus = 'all';
@@ -608,19 +621,67 @@ async function loadCatalog() {
   const data = await request('catalog');
   if (data && !Array.isArray(data.catalog)) $('msg').textContent = 'Please update the library backend to the latest version.';
 }
+function flatKey(value) {
+  return String(value || '').toUpperCase().replace(/\s+/g, '');
+}
+function flatSearchKey(value) {
+  return flatKey(value).replace(/-/g, '');
+}
+function approvedFlat(value) {
+  const exact = flats.find(flat => flatKey(flat) === flatKey(value));
+  if (exact) return exact;
+  const matches = flats.filter(flat => flatSearchKey(flat) === flatSearchKey(value));
+  return matches.length === 1 ? matches[0] : '';
+}
+function closeFlatOptions() {
+  flatMenuOpen = false; flatActiveIndex = -1;
+  $('flat-options').hidden = true;
+  $('login-flat').setAttribute('aria-expanded', 'false');
+  $('login-flat').removeAttribute('aria-activedescendant');
+}
+function chooseFlat(flat) {
+  $('login-flat').value = flat;
+  closeFlatOptions();
+}
+function highlightFlat(index) {
+  flatActiveIndex = index;
+  const options = Array.from($('flat-options').querySelectorAll('[role="option"]'));
+  options.forEach((option, i) => option.setAttribute('aria-selected', String(i === index)));
+  const active = options[index];
+  if (active) {
+    $('login-flat').setAttribute('aria-activedescendant', active.id);
+    active.scrollIntoView({ block: 'nearest' });
+  } else $('login-flat').removeAttribute('aria-activedescendant');
+}
+function showFlatOptions() {
+  if ($('login').hidden || adminMode) return;
+  flatMenuOpen = true; flatActiveIndex = -1;
+  const input = $('login-flat'), menu = $('flat-options');
+  const query = flatSearchKey(input.value);
+  flatMatches = flats.filter(flat => flatSearchKey(flat).includes(query));
+  menu.replaceChildren();
+  if (!flatMatches.length) {
+    menu.append(el('p', flats.length ? 'No matching flats' : busy ? 'Loading approved flats…' : 'No approved flats. Tap refresh to retry.', 'flat-empty'));
+  } else flatMatches.forEach((flat, i) => {
+    const option = button(flat, () => chooseFlat(flat));
+    option.id = 'flat-option-' + i;
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', 'false');
+    option.tabIndex = -1;
+    menu.append(option);
+  });
+  menu.hidden = false;
+  input.setAttribute('aria-expanded', 'true');
+  input.removeAttribute('aria-activedescendant');
+}
 async function loadFlats() {
   const data = await request('readerDirectory');
   if (!data || !Array.isArray(data.flats)) {
     if (data) $('msg').textContent = 'Please update the library backend to the latest version.';
     return;
   }
-  const select = $('login-flat'), value = select.value;
-  flats = data.flats;
-  const prompt = el('option', flats.length ? 'Select your flat' : 'No approved flats yet');
-  prompt.value = '';
-  select.replaceChildren(prompt);
-  flats.forEach(flat => { const option = el('option', flat); option.value = flat; select.append(option); });
-  select.value = flats.includes(value) ? value : '';
+  flats = data.flats.filter(flat => typeof flat === 'string');
+  if (flatMenuOpen) showFlatOptions();
   render();
 }
 
@@ -949,6 +1010,7 @@ function render() {
   $('nav-admin').classList.toggle('active', admin);
   $('guest-catalog').hidden = signedIn || guestMode === 'login';
   $('login').hidden = signedIn || guestMode !== 'login';
+  if ($('login').hidden || adminMode) closeFlatOptions();
   $('access-panel').hidden = signedIn || guestMode !== 'access';
   $('logout').hidden = !signedIn;
   $('reader-login').hidden = adminMode;
@@ -992,8 +1054,14 @@ $('nav-admin').onclick = () => render();
 
 $('reader-login').onsubmit = async e => {
   e.preventDefault();
-  const flat = $('login-flat').value, passcode = $('reader-passcode').value;
-  if (!flat || !passcode) return;
+  const flat = approvedFlat($('login-flat').value), passcode = $('reader-passcode').value;
+  if (!flat) {
+    $('msg').textContent = 'Select an approved flat number from the list.';
+    showFlatOptions();
+    return;
+  }
+  if (!passcode) return;
+  chooseFlat(flat);
   const lookup = await request('readerLookup', { flat, passcode });
   if (!lookup || !Array.isArray(lookup.matches) || !lookup.matches.length) return;
   if (lookup.matches.length !== 1) {
@@ -1044,6 +1112,27 @@ statusOptions.forEach(status => {
 $('guest-search').oninput = renderGuestCatalog;
 $('guest-search-form').onsubmit = e => e.preventDefault();
 $('refresh-catalog').onclick = loadCatalog;
+$('login-flat').onfocus = showFlatOptions;
+$('login-flat').onclick = showFlatOptions;
+$('login-flat').oninput = showFlatOptions;
+$('login-flat').onkeydown = e => {
+  if (e.key === 'Escape' || e.key === 'Tab') { closeFlatOptions(); return; }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!flatMenuOpen) showFlatOptions();
+    if (!flatMatches.length) return;
+    const total = flatMatches.length;
+    const next = e.key === 'ArrowDown' ? (flatActiveIndex + 1) % total : (flatActiveIndex < 0 ? total - 1 : (flatActiveIndex - 1 + total) % total);
+    highlightFlat(next);
+  } else if (e.key === 'Enter' && flatMenuOpen && flatActiveIndex >= 0) {
+    e.preventDefault(); chooseFlat(flatMatches[flatActiveIndex]);
+  } else if (e.key === 'Enter' && flatMenuOpen && flatMatches.length === 1) {
+    e.preventDefault(); chooseFlat(flatMatches[0]);
+  }
+};
+document.addEventListener('pointerdown', e => {
+  if (flatMenuOpen && !$('flat-search-wrap').contains(e.target)) closeFlatOptions();
+});
 $('reload-flats').onclick = loadFlats;
 $('show-admin').onclick = () => { adminMode = true; $('reader-passcode').value = ''; $('msg').textContent = ''; render(); };
 $('back-reader').onclick = () => { adminMode = false; $('admin-login').reset(); $('msg').textContent = ''; render(); loadFlats(); };
