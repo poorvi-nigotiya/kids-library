@@ -328,6 +328,11 @@ body.guest-view .hero { padding-top:12px; }
 .refresh-icon { flex:0 0 44px; width:44px; height:44px; padding:0; border-radius:12px; font-size:1.5rem; line-height:1; }
 @media (min-width:601px) { .status-filters { flex:0 1 340px; } }
 @media (max-width:380px) { .catalogue-toolbar { gap:5px; } .status-filters { gap:4px; } .status-filters button { padding-inline:4px; font-size:.82rem; } }
+/* Shorter signed-in header and account link in the footer. */
+.header-actions { align-items:center; padding-top:6px; }
+.header-actions #hello { margin:0; }
+.site-footer #change-code { color:#fff; padding:4px 8px; min-height:36px; margin:0 0 4px; font-size:.9rem; }
+.site-footer #change-code:not(:disabled):hover { color:var(--sun); }
 </style>
 </head>
 <body>
@@ -335,7 +340,6 @@ body.guest-view .hero { padding-top:12px; }
   <div class="wrap header-actions" id="header-actions" hidden>
     <div class="greeting-controls">
       <strong id="hello"></strong>
-      <button id="change-code" type="button" hidden>Change passcode</button>
     </div>
     <div class="auth-controls">
       <button id="logout" type="button" hidden>Logout</button>
@@ -454,6 +458,7 @@ body.guest-view .hero { padding-top:12px; }
   <div id="list"></div>
 </main>
 <footer class="site-footer">
+  <button id="change-code" type="button" hidden>Change passcode</button>
   <p><b>Created by:</b> Poorvi Nigotiya</p>
   <p><small>Demo only. Changes stay on this device. Please don't enter a real passcode.</small></p>
 </footer>
@@ -1603,7 +1608,7 @@ $('admin-add').onsubmit = async e => {
   if (await call('adminAdd', { ownerName: $('owner-name').value, ownerFlat: $('owner-flat').value })) $('admin-add').reset();
 };
 $('admin-refresh').onclick = () => call('adminList');
-$('change-code').onclick = () => { changing = true; $('change-form').reset(); $('msg').textContent = ''; render(); };
+$('change-code').onclick = () => { changing = true; $('change-form').reset(); $('msg').textContent = ''; render(); window.scrollTo(0, 0); };
 $('cancel-change').onclick = () => { changing = false; $('change-form').reset(); $('msg').textContent = ''; render(); };
 $('change-form').onsubmit = async e => {
   e.preventDefault();
