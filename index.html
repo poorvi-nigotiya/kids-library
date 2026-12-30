@@ -39,15 +39,53 @@
 </div>
 <div id="msg" role="alert"></div>
 
-<form id="login" hidden>
-  <input id="name" placeholder="Your first name" maxlength="30" required>
-  <input id="flat" placeholder="Flat number (e.g. A-101)" maxlength="10" required>
-  <input id="passcode" type="password" placeholder="Secret code" required>
-  <button>Enter</button>
-</form>
+<section id="login" hidden>
+  <form id="reader-login">
+    <label class="details-field">Flat number
+      <select id="login-flat" required><option value="">Select your flat</option></select>
+    </label>
+    <label class="details-field">Passcode
+      <input id="reader-passcode" type="password" maxlength="64" autocomplete="current-password" required>
+    </label>
+    <label id="account-picker" class="details-field" hidden>Your name
+      <select id="login-account"></select>
+    </label>
+    <button id="reader-submit">Log in</button>
+  </form>
+  <button id="show-admin" class="light" type="button">Admin login</button>
+  <button id="reload-flats" class="light" type="button">Refresh flats</button>
+  <form id="admin-login" hidden>
+    <label class="details-field">Admin passcode
+      <input id="admin-passcode" type="password" maxlength="128" autocomplete="current-password" required>
+    </label>
+    <div class="row"><button>Admin login</button><button type="button" id="back-reader" class="light">Back</button></div>
+  </form>
+</section>
+<section id="admin-panel" hidden>
+  <h2>Manage readers</h2>
+  <form id="admin-add">
+    <label class="details-field">Owner name<input id="owner-name" maxlength="30" required></label>
+    <label class="details-field">Flat number<input id="owner-flat" maxlength="10" required></label>
+    <button>Add approved reader</button>
+  </form>
+  <p>Initial passcodes are the flat numbers. Ask readers to change them promptly.</p>
+  <div class="top"><h3>Reader accounts</h3><button id="admin-refresh" class="light">Refresh</button></div>
+  <div id="admin-list"></div>
+</section>
+<section id="change-panel" hidden>
+  <h2>Change passcode</h2>
+  <form id="change-form">
+    <label class="details-field">Current passcode<input id="current-code" type="password" autocomplete="current-password" maxlength="64" required></label>
+    <label class="details-field">New passcode<input id="new-code" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
+    <label class="details-field">Confirm new passcode<input id="confirm-code" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
+    <div class="row"><button>Save passcode</button><button id="cancel-change" type="button" class="light">Cancel</button></div>
+  </form>
+</section>
 
 <main id="app" hidden>
   <div class="top"><p id="hello"></p><button id="refresh" class="light">Refresh</button></div>
+  <p id="initial-warning" hidden>Your initial passcode is your flat number. Change it to a private passcode.</p>
+  <button id="change-code" class="light" type="button">Change passcode</button>
   <details id="add-panel">
     <summary>Add a book</summary>
     <div id="add-container"></div>
@@ -61,50 +99,99 @@
 const API_URL = '__API_URL__';
 
 const $ = id => document.getElementById(id);
-let user = null, books = [], readers = [], busy = false, serverToday = "";
+const STORAGE_KEY = 'library-user';
+let user = null, books = [], readers = [], accounts = [], busy = false, serverToday = "";
+let adminMode = false, changing = false, loginMatches = [], flats = [];
+try {
+  const previous = JSON.parse(localStorage.getItem(STORAGE_KEY));
+  if (previous?.token && previous.role === 'reader') user = { token: previous.token, role: 'reader', name: previous.name, flat: previous.flat, accountId: previous.accountId, defaultPasscode: !!previous.defaultPasscode, mustChange: !!previous.mustChange };
+  else localStorage.removeItem(STORAGE_KEY); // invalidate earlier plaintext saved passcodes
+} catch (_) {}
 
-try { user = JSON.parse(localStorage.getItem('library-user')); } catch (e) {}
-
-async function call(action, extra = {}) {
-  if (busy) return false;
+function saveSession(session) {
+  user = session;
+  try {
+    if (user.role === 'reader') localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
+    else localStorage.removeItem(STORAGE_KEY); // no persistent admin login on a shared device
+  } catch (_) {}
+}
+function resetSession() {
+  try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+  user = null; books = []; readers = []; accounts = []; loginMatches = []; serverToday = '';
+  adminMode = false; changing = false;
+  $('reader-login').reset();
+  $('admin-login').reset();
+  $('change-form').reset();
+  $('admin-add').reset();
+  $('login-account').replaceChildren();
+  $('search').value = '';
+  $('add-container').querySelector('form')?.reset();
+  $('add-panel').open = false;
+}
+function updateData(data) {
+  if (Array.isArray(data.books)) books = data.books;
+  if (Array.isArray(data.readers)) readers = data.readers;
+  if (Array.isArray(data.accounts)) accounts = data.accounts;
+  if (data.today) serverToday = data.today;
+}
+async function request(action, extra = {}) {
+  if (busy) return null;
   busy = true;
   document.querySelectorAll('button').forEach(b => b.disabled = true);
   $('msg').textContent = 'Please wait…';
   try {
-    const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ ...user, ...extra, action }) });
+    const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ ...extra, token: user?.token, action }) });
     const data = await res.json();
-    if (Array.isArray(data.books)) {
-      books = data.books;
-      readers = Array.isArray(data.readers) ? data.readers : readersFromBooks(books);
-    }
-    if (data.today) serverToday = data.today;
+    if (data.authRequired) resetSession();
+    if (data.mustChange && user) { user.mustChange = true; changing = true; }
+    updateData(data);
     if (data.error) throw new Error(data.error);
-    if (!Array.isArray(data.books)) throw new Error('Invalid library response');
     $('msg').textContent = '';
-    return true;
+    return data;
   } catch (err) {
     $('msg').textContent = err instanceof TypeError || err instanceof SyntaxError
       ? 'Could not reach the library. Please try again.' : err.message;
-    return false;
+    return null;
   } finally {
     busy = false;
     document.querySelectorAll('button').forEach(b => b.disabled = false);
     render();
   }
 }
-
-// The API supplies the directory; use current book identities as a compatibility fallback.
-function readersFromBooks(list) {
-  const unique = new Map();
-  for (const b of list) {
-    for (const [name, flat] of [[b.ownerName, b.ownerFlat], [b.borrowerName, b.borrowerFlat]]) {
-      if (!name || !flat) continue;
-      const key = JSON.stringify([name.toLowerCase(), flat.toUpperCase().replace(/\s/g, '')]);
-      if (!unique.has(key)) unique.set(key, { name, flat });
-    }
-  }
-  return [...unique.values()];
+async function call(action, extra = {}) {
+  return Boolean(await request(action, extra));
 }
+function setMatches(matches) {
+  loginMatches = matches;
+  const select = $('login-account');
+  select.replaceChildren();
+  const prompt = el('option', 'Select your name');
+  prompt.value = '';
+  select.append(prompt);
+  matches.forEach(account => {
+    const option = el('option', account.name);
+    option.value = account.accountId;
+    select.append(option);
+  });
+  if (matches.length === 1) select.value = matches[0].accountId;
+  render();
+}
+async function loadFlats() {
+  const data = await request('readerDirectory');
+  if (!data || !Array.isArray(data.flats)) {
+    if (data) $('msg').textContent = 'Please update the library backend to the latest version.';
+    return;
+  }
+  const select = $('login-flat'), value = select.value;
+  flats = data.flats;
+  const prompt = el('option', flats.length ? 'Select your flat' : 'No approved flats yet');
+  prompt.value = '';
+  select.replaceChildren(prompt);
+  flats.forEach(flat => { const option = el('option', flat); option.value = flat; select.append(option); });
+  select.value = flats.includes(value) ? value : '';
+  render();
+}
+
 // Builds elements with textContent, so book names can never run as code
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -286,45 +373,129 @@ function card(book) {
   return box;
 }
 
+function renderAdmin() {
+  const list = $('admin-list');
+  list.replaceChildren();
+  if (!accounts.length) list.append(el('p', 'No reader accounts yet.'));
+  accounts.forEach(account => {
+    const box = el('div', '', 'card');
+    box.append(el('h3', account.name + ' · ' + account.flat),
+      el('p', account.status + (account.status === 'Approved' ? (account.defaultPasscode ? ' · Initial passcode' : ' · Custom passcode') : '')));
+    const row = el('div', '', 'row');
+    if (account.status === 'Approved') {
+      row.append(button('Reset passcode', () => {
+        if (confirm('Reset this reader to their flat number?')) call('adminReset', { accountId: account.accountId });
+      }, 'light'));
+      row.append(button('Disable', () => {
+        if (confirm('Disable access for this reader?')) call('adminDisable', { accountId: account.accountId });
+      }, 'light'));
+    } else {
+      row.append(button('Approve', () => call('adminApprove', { accountId: account.accountId })));
+    }
+    box.append(row);
+    list.append(box);
+  });
+}
 function render() {
-  $('login').hidden = !!user;
-  $('app').hidden = $('logout').hidden = !user;
-  if (!user) return;
-  $('hello').textContent = `Hi ${user.name} from ${user.flat}!`;
-  const q = $('search').value.toLowerCase();
-  const shown = books
-    .filter(b => `${b.title} ${b.ownerName} ${b.ownerFlat}`.toLowerCase().includes(q))
-    .sort((x, y) => x.title.localeCompare(y.title));
-  $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', 'No books to show yet.')]));
+  const signedIn = Boolean(user);
+  const admin = user?.role === 'admin';
+  const reader = user?.role === 'reader';
+  $('login').hidden = signedIn;
+  $('logout').hidden = !signedIn;
+  $('reader-login').hidden = adminMode;
+  $('show-admin').hidden = adminMode;
+  $('reload-flats').hidden = adminMode;
+  $('admin-login').hidden = !adminMode;
+  $('account-picker').hidden = loginMatches.length === 0;
+  $('login-account').required = loginMatches.length > 0;
+  $('reader-submit').textContent = loginMatches.length ? 'Log in' : 'Log in';
+  $('admin-panel').hidden = !admin;
+  $('change-panel').hidden = !reader || !(changing || user?.mustChange);
+  $('cancel-change').hidden = Boolean(user?.mustChange);
+  $('app').hidden = !reader || changing || user?.mustChange;
+  if (admin) renderAdmin();
+  if (reader && !$('app').hidden) {
+    $('hello').textContent = 'Hi ' + user.name + ' from ' + user.flat + '!';
+    $('initial-warning').hidden = !user.defaultPasscode;
+    const q = $('search').value.toLowerCase();
+    const shown = books.filter(b => [b.title, b.ownerName, b.ownerFlat].join(' ').toLowerCase().includes(q))
+      .sort((x, y) => x.title.localeCompare(y.title));
+    $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', 'No books to show yet.')]));
+  }
   if (busy) document.querySelectorAll('button').forEach(b => b.disabled = true);
 }
 
-$('login').onsubmit = async e => {
+$('reader-login').onsubmit = async e => {
   e.preventDefault();
-  user = {
-    name: $('name').value.replace(/\s+/g, ' ').trim().replace(/^[=+\-@' ]+/, ''),
-    flat: $('flat').value.trim().replace(/^[=+\-@' ]+/, '').replace(/\s/g, '').toUpperCase(),
-    passcode: $('passcode').value
-  };
-  if (await call('list')) {
-    try { localStorage.setItem('library-user', JSON.stringify(user)); } catch (err) {}
-  } else {
-    user = null;
-    render();
+  const flat = $('login-flat').value, passcode = $('reader-passcode').value;
+  if (!flat || !passcode) return;
+  if (!loginMatches.length) {
+    const data = await request('readerLookup', { flat, passcode });
+    if (!data || !Array.isArray(data.matches) || !data.matches.length) return;
+    setMatches(data.matches);
+    if (loginMatches.length > 1) return;
   }
+  const accountId = $('login-account').value;
+  if (!accountId) return;
+  const data = await request('readerLogin', { flat, passcode, accountId });
+  if (!data?.session || data.session.role !== 'reader') return;
+  saveSession(data.session);
+  $('reader-login').reset();
+  setMatches([]);
+  changing = Boolean(user.mustChange);
+  render();
+  if (!changing) await call('list');
+};
+$('login-flat').onchange = () => setMatches([]);
+$('reader-passcode').oninput = () => { if (loginMatches.length) setMatches([]); };
+$('reload-flats').onclick = loadFlats;
+$('show-admin').onclick = () => { adminMode = true; $('reader-passcode').value = ''; setMatches([]); $('msg').textContent = ''; render(); };
+$('back-reader').onclick = () => { adminMode = false; $('admin-login').reset(); $('msg').textContent = ''; render(); loadFlats(); };
+$('admin-login').onsubmit = async e => {
+  e.preventDefault();
+  const data = await request('adminLogin', { passcode: $('admin-passcode').value });
+  $('admin-login').reset();
+  if (data?.session?.role === 'admin') { saveSession(data.session); render(); }
+};
+$('admin-add').onsubmit = async e => {
+  e.preventDefault();
+  if (await call('adminAdd', { ownerName: $('owner-name').value, ownerFlat: $('owner-flat').value })) $('admin-add').reset();
+};
+$('admin-refresh').onclick = () => call('adminList');
+$('change-code').onclick = () => { changing = true; $('change-form').reset(); $('msg').textContent = ''; render(); };
+$('cancel-change').onclick = () => { changing = false; $('change-form').reset(); $('msg').textContent = ''; render(); };
+$('change-form').onsubmit = async e => {
+  e.preventDefault();
+  if ($('new-code').value !== $('confirm-code').value) {
+    $('msg').textContent = 'New passcodes do not match';
+    return;
+  }
+  const data = await request('changePasscode', { currentPasscode: $('current-code').value, newPasscode: $('new-code').value });
+  if (!data?.session) return;
+  saveSession(data.session);
+  changing = false;
+  $('change-form').reset();
+  render();
+  await call('list');
 };
 
 $('add-container').append(detailsForm(null));
 $('refresh').onclick = () => call('list');
 $('search').oninput = render;
 $('search').form.onsubmit = e => e.preventDefault();
-$('logout').onclick = () => {
-  try { localStorage.removeItem('library-user'); } catch (e) {}
-  user = null; books = []; readers = []; serverToday = ''; $('login').reset(); $('add-container').querySelector('form').reset(); $('add-panel').open = false; $('search').value = ''; $('msg').textContent = ''; render();
+$('logout').onclick = async () => {
+  await request('logout');
+  resetSession();
+  $('msg').textContent = '';
+  render();
+  await loadFlats();
 };
 
 render();
-if (user) call('list').then(ok => { if (!ok) { user = null; books = []; readers = []; try { localStorage.removeItem('library-user'); } catch (_) {} render(); } });
+if (user) call('list').then(ok => {
+  if (!ok && !user) loadFlats();
+});
+else loadFlats();
 </script>
 </body>
 </html>

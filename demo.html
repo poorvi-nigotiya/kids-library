@@ -37,18 +37,56 @@
   <h1>📚 Our Book Library</h1>
   <button id="logout" class="light" hidden>Log out</button>
 </div>
-<p>Demo only · Secret code: 1234 · Sample login: Ravi / B-202</p>
+<p>Demo only · Admin passcode: 1234 · Approve sample readers via Admin login; initial reader passcode is their flat number. Test data stays in this browser.</p>
 <div id="msg" role="alert"></div>
 
-<form id="login" hidden>
-  <input id="name" placeholder="Your first name" maxlength="30" required>
-  <input id="flat" placeholder="Flat number (e.g. A-101)" maxlength="10" required>
-  <input id="passcode" type="password" placeholder="Secret code" required>
-  <button>Enter</button>
-</form>
+<section id="login" hidden>
+  <form id="reader-login">
+    <label class="details-field">Flat number
+      <select id="login-flat" required><option value="">Select your flat</option></select>
+    </label>
+    <label class="details-field">Passcode
+      <input id="reader-passcode" type="password" maxlength="64" autocomplete="current-password" required>
+    </label>
+    <label id="account-picker" class="details-field" hidden>Your name
+      <select id="login-account"></select>
+    </label>
+    <button id="reader-submit">Log in</button>
+  </form>
+  <button id="show-admin" class="light" type="button">Admin login</button>
+  <button id="reload-flats" class="light" type="button">Refresh flats</button>
+  <form id="admin-login" hidden>
+    <label class="details-field">Admin passcode
+      <input id="admin-passcode" type="password" maxlength="128" autocomplete="current-password" required>
+    </label>
+    <div class="row"><button>Admin login</button><button type="button" id="back-reader" class="light">Back</button></div>
+  </form>
+</section>
+<section id="admin-panel" hidden>
+  <h2>Manage readers</h2>
+  <form id="admin-add">
+    <label class="details-field">Owner name<input id="owner-name" maxlength="30" required></label>
+    <label class="details-field">Flat number<input id="owner-flat" maxlength="10" required></label>
+    <button>Add approved reader</button>
+  </form>
+  <p>Initial passcodes are the flat numbers. Ask readers to change them promptly.</p>
+  <div class="top"><h3>Reader accounts</h3><button id="admin-refresh" class="light">Refresh</button></div>
+  <div id="admin-list"></div>
+</section>
+<section id="change-panel" hidden>
+  <h2>Change passcode</h2>
+  <form id="change-form">
+    <label class="details-field">Current passcode<input id="current-code" type="password" autocomplete="current-password" maxlength="64" required></label>
+    <label class="details-field">New passcode<input id="new-code" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
+    <label class="details-field">Confirm new passcode<input id="confirm-code" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
+    <div class="row"><button>Save passcode</button><button id="cancel-change" type="button" class="light">Cancel</button></div>
+  </form>
+</section>
 
 <main id="app" hidden>
   <div class="top"><p id="hello"></p><button id="refresh" class="light">Refresh</button></div>
+  <p id="initial-warning" hidden>Your initial passcode is your flat number. Change it to a private passcode.</p>
+  <button id="change-code" class="light" type="button">Change passcode</button>
   <details id="add-panel">
     <summary>Add a book</summary>
     <div id="add-container"></div>
@@ -58,10 +96,11 @@
 </main>
 
 <script>
-// Browser-only test adapter for the actual Apps Script logic. No live data or password.
 const demoFetch = (() => {
   const KEY = 'book-library-phase1-demo-data';
   let memory = null, readerMemory = [], historyMemory = [], rows = [], readerRows = [], historyRows = [], held = false;
+  let propertyMemory = { PASSCODE: '1234' };
+  const cacheEntries = new Map();
   const localDay = (offset=0) => {
     const d = new Date(); d.setDate(d.getDate()+offset);
     d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); return d.toISOString().slice(0,10);
@@ -78,7 +117,7 @@ const demoFetch = (() => {
   function load() { try { return JSON.parse(localStorage.getItem(KEY)) || memory || seed(); } catch (_) { return memory || seed(); } }
   function loadReaders() { try { return JSON.parse(localStorage.getItem(KEY+'-readers')) || readerMemory; } catch (_) { return readerMemory; } }
   function loadHistory() { try { return JSON.parse(localStorage.getItem(KEY+'-history')) || historyMemory; } catch (_) { return historyMemory; } }
-  function persist() { memory=rows; readerMemory=readerRows; historyMemory=historyRows; try { localStorage.setItem(KEY,JSON.stringify(rows)); localStorage.setItem(KEY+'-readers',JSON.stringify(readerRows)); localStorage.setItem(KEY+'-history',JSON.stringify(historyRows)); } catch (_) {} }
+  function persist() { memory=rows; readerMemory=readerRows; historyMemory=historyRows; try { localStorage.setItem(KEY,JSON.stringify(rows)); localStorage.setItem(KEY+'-readers',JSON.stringify(readerRows)); localStorage.setItem(KEY+'-history',JSON.stringify(historyRows)); localStorage.setItem(KEY+'-properties',JSON.stringify(propertyMemory)); } catch (_) {} }
   function makeSheet(getRows) {
     return {
       getLastRow: ()=>getRows().length, getLastColumn: ()=>Math.max(...getRows().map(r=>r.length),0),
@@ -96,13 +135,57 @@ const demoFetch = (() => {
   }
   const sheet = makeSheet(()=>rows), readersSheet = makeSheet(()=>readerRows), historySheet = makeSheet(()=>historyRows);
   const LockService = {getScriptLock:()=>({waitLock(){if(held)throw Error('Please retry');held=true;},releaseLock(){held=false;}})};
-  const PropertiesService = {getScriptProperties:()=>({getProperty:()=> '1234'})};
+  try { propertyMemory=JSON.parse(localStorage.getItem(KEY+'-properties')) || propertyMemory; } catch (_) {}
+  const PropertiesService = {getScriptProperties:()=>({
+    getProperty:name=>propertyMemory[name] || null,
+    setProperty(name,value){propertyMemory[name]=value;persist();}
+  })};
+  const CacheService = {getScriptCache:()=>({
+    put(key,value,seconds){cacheEntries.set(key,{value,expiry:Date.now()+seconds*1000});},
+    get(key){const item=cacheEntries.get(key);return item && item.expiry>Date.now()?item.value:null;},
+    remove(key){cacheEntries.delete(key);}
+  })};
   const SpreadsheetApp = {getActiveSpreadsheet:()=>({getSheetByName:name=>name==='Readers'?readersSheet:name==='Borrow History'?historySheet:sheet,insertSheet:name=>name==='Readers'?readersSheet:name==='Borrow History'?historySheet:sheet}),flush:persist};
-  const Utilities = {getUuid:()=>globalThis.crypto?.randomUUID?.() || 'demo-'+Date.now()+'-'+Math.random(),formatDate:()=>localDay()};
+  // Local-only implementation for the demo adapter. Apps Script uses Utilities.computeDigest.
+  function demoMd5(message) {
+    const bytes = new TextEncoder().encode(message);
+    const length = Math.ceil((bytes.length + 9) / 64) * 64;
+    const padded = new Uint8Array(length); padded.set(bytes); padded[bytes.length] = 128;
+    const view = new DataView(padded.buffer);
+    view.setUint32(length - 8, (bytes.length * 8) >>> 0, true);
+    view.setUint32(length - 4, Math.floor(bytes.length / 536870912), true);
+    const shifts = [7,12,17,22,5,9,14,20,4,11,16,23,6,10,15,21];
+    const k = Array.from({length:64},(_,i)=>Math.floor(Math.abs(Math.sin(i+1))*4294967296)>>>0);
+    let A=0x67452301,B=0xefcdab89,C=0x98badcfe,D=0x10325476;
+    for(let offset=0;offset<length;offset+=64){
+      let a=A,b=B,c=C,d=D;
+      for(let i=0;i<64;i++){
+        let f,g;
+        if(i<16){f=(b&c)|(~b&d);g=i;}
+        else if(i<32){f=(d&b)|(~d&c);g=(5*i+1)%16;}
+        else if(i<48){f=b^c^d;g=(3*i+5)%16;}
+        else{f=c^(b|~d);g=(7*i)%16;}
+        const n=(a+f+k[i]+view.getUint32(offset+g*4,true))|0;
+        const r=shifts[Math.floor(i/16)*4+i%4];
+        const next=(b+((n<<r)|(n>>>(32-r))))|0;
+        a=d;d=c;c=b;b=next;
+      }
+      A=(A+a)|0;B=(B+b)|0;C=(C+c)|0;D=(D+d)|0;
+    }
+    const result=new Uint8Array(16), out=new DataView(result.buffer);
+    [A,B,C,D].forEach((v,i)=>out.setUint32(i*4,v>>>0,true));
+    return Array.from(result);
+  }
+  const Utilities = {
+    getUuid:()=>globalThis.crypto?.randomUUID?.() || 'demo-'+Date.now()+'-'+Math.random().toString(16).slice(2)+'-'+Math.random().toString(16).slice(2),
+    formatDate:()=>localDay(), DigestAlgorithm:{ MD5:'MD5' }, Charset:{ UTF_8:'UTF-8' },
+    computeDigest:(algorithm,value)=>demoMd5(value)
+  };
   const Session = {getScriptTimeZone:()=> 'local'};
   const ContentService = {MimeType:{JSON:'json'},createTextOutput:text=>({setMimeType:()=>text})};
+
 // Kids Book Library — Phase 1. Bound to the Google Sheet.
-// Set PASSCODE in Apps Script > Project Settings > Script properties.
+// PASSCODE: admin only. READER_PEPPER is generated automatically and must remain private.
 const HEADERS = ['id', 'title', 'ownerName', 'ownerFlat', 'borrowerName', 'borrowerFlat', 'from', 'to',
   'author', 'genre', 'language', 'recommendedAge', 'description', 'loanId'];
 const HISTORY_HEADERS = ['loanId', 'bookId', 'title', 'author', 'genre', 'language', 'ownerName', 'ownerFlat',
@@ -115,26 +198,92 @@ const AGES = ['0–3', '4–6', '7–9', '10–12', '13+', 'All Ages'];
 
 function doPost(e) {
   const lock = LockService.getScriptLock();
-  let locked = false, sheet = null, readers = null;
+  let locked = false, sheet = null, readers = null, readerAuthorized = false;
   try {
     const req = JSON.parse(e.postData.contents);
-    const passcode = PropertiesService.getScriptProperties().getProperty('PASSCODE');
-    if (!passcode || req.passcode !== passcode) throw new Error('Wrong secret code');
-    const user = { name: clean(req.name, 30), flat: clean(req.flat, 10).toUpperCase().replace(/\s/g, '') };
-    if (!user.name || !user.flat) throw new Error('Enter your name and flat number');
-
     lock.waitLock(20000);
     locked = true;
+
+    if (req.action === 'adminLogin') {
+      checkThrottle('admin');
+      if (!sameSecret(adminSecret(), req.passcode)) failedLogin('admin');
+      clearThrottle('admin');
+      pepper(true);
+      const accounts = preparePendingAccounts(getReadersSheet(), readBooks(getSheet()));
+      SpreadsheetApp.flush();
+      return reply({ session: issueSession('admin'), accounts: adminAccounts(accounts) });
+    }
+    if (req.action === 'readerLookup' || req.action === 'readerLogin' || req.action === 'readerDirectory') {
+      const accounts = readAccounts(getReadersSheet());
+      if (req.action === 'readerDirectory') {
+        const flats = [...new Set(accounts.filter(activeAccount).map(account => account.flat))]
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        return reply({ flats }); // no names, account IDs or credential fields before authentication
+      }
+      const flat = readerIdentity('', req.flat).flat;
+      if (!flat) throw new Error('Select your flat number');
+      const scope = 'reader-' + flat;
+      checkThrottle(scope);
+      if (req.action === 'readerLookup') {
+        const matches = accounts.filter(account => account.flat === flat && matchesPasscode(account, req.passcode)).map(accountPublic);
+        if (!matches.length) failedLogin(scope);
+        clearThrottle(scope);
+        return reply({ matches });
+      }
+      const account = accounts.find(x => x.accountId === req.accountId && x.flat === flat);
+      if (!account || !matchesPasscode(account, req.passcode)) failedLogin(scope);
+      clearThrottle(scope);
+      return reply({ session: issueSession('reader', account) });
+    }
+
+    const session = readSession(req.token);
+    if (req.action === 'logout') {
+      removeSession(req.token);
+      return reply({ ok: true });
+    }
+    if (session.role === 'admin') {
+      if (!adminSecret() || !sameSecret(session.version, adminVersion())) authError();
+      const result = adminAction(req, getReadersSheet(), readAccounts(getReadersSheet()));
+      SpreadsheetApp.flush();
+      return reply(result);
+    }
+    if (session.role !== 'reader') authError();
+    const accountsSheet = getReadersSheet();
+    const accounts = readAccounts(accountsSheet);
+    const account = accounts.find(x => x.accountId === session.accountId);
+    if (!account || !activeAccount(account) || !sameSecret(session.version, account.passcodeHash)) authError();
+
+    if (req.action === 'changePasscode') {
+      if (!matchesPasscode(account, req.currentPasscode)) throw new Error('Current passcode is incorrect');
+      const newCode = req.newPasscode;
+      if (typeof newCode !== 'string' || newCode.length < 6 || newCode.length > 64 ||
+          newCode.trim() !== newCode || newCode.toUpperCase().replace(/\s/g, '') === account.flat ||
+          matchesPasscode(account, newCode)) {
+        throw new Error('Choose a different passcode of 6 to 64 characters, not your flat number');
+      }
+      setPasscode(account, newCode, false);
+      saveAccount(accountsSheet, account);
+      SpreadsheetApp.flush();
+      removeSession(req.token);
+      return reply({ session: issueSession('reader', account) });
+    }
+    if (REQUIRE_CHANGE && account.defaultPasscode === 'yes') {
+      return reply({ error: 'Change your initial passcode before using the library', mustChange: true });
+    }
+
+    readerAuthorized = true;
+    const user = { name: account.name, flat: account.flat };
+    readers = approvedAccounts(accounts).map(({ name, flat }) => ({ name, flat }));
     sheet = getSheet();
     const history = getBorrowHistorySheet();
-    readers = syncReaders(getReadersSheet(), readBooks(sheet), user);
+    if (!['list', 'add', 'edit', 'borrow', 'lend', 'return', 'remove'].includes(req.action)) throw new Error('Unknown reader action');
     if (req.action !== 'list') handle(sheet, req, user, readers, history);
-    SpreadsheetApp.flush(); // commit writes before releasing the script-wide lock
+    SpreadsheetApp.flush();
     return reply({ books: readBooks(sheet), readers, today: today() });
   } catch (err) {
     const result = { error: err.message };
-    // Refresh stale cards after an authorized request fails, without leaking data on failed login.
-    if (locked && sheet) {
+    if (err.authRequired) result.authRequired = true;
+    if (readerAuthorized && sheet) {
       try { SpreadsheetApp.flush(); result.books = readBooks(sheet); result.today = today(); if (readers) result.readers = readers; } catch (_) {}
     }
     return reply(result);
@@ -269,48 +418,211 @@ function readerIdentity(name, flat) {
 function readerKey(reader) {
   return JSON.stringify([reader.name.toLowerCase(), reader.flat]);
 }
+const ACCOUNT_HEADERS = ['name', 'flat', 'accountId', 'status', 'passcodeHash', 'passcodeSalt', 'defaultPasscode'];
+const REQUIRE_CHANGE = false;
+const SESSION_SECONDS = 21600;
+
+function authError(message) {
+  const err = new Error(message || 'Please log in again');
+  err.authRequired = true;
+  throw err;
+}
+function adminSecret() {
+  return PropertiesService.getScriptProperties().getProperty('PASSCODE') || '';
+}
+function pepper(create) {
+  const properties = PropertiesService.getScriptProperties();
+  let value = properties.getProperty('READER_PEPPER');
+  if (!value && create) {
+    value = Utilities.getUuid() + Utilities.getUuid();
+    properties.setProperty('READER_PEPPER', value);
+  }
+  if (!value) throw new Error('Ask the admin to set up reader accounts first');
+  return value;
+}
+function md5(value) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, value, Utilities.Charset.UTF_8)
+    .map(byte => (byte & 255).toString(16).padStart(2, '0')).join('');
+}
+function passwordHash(salt, passcode) {
+  return md5(JSON.stringify([salt, pepper(false), passcode]));
+}
+function sameSecret(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+function acceptableCode(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64;
+}
+function activeAccount(account) {
+  return account.status === 'Approved' && Boolean(account.accountId && account.passcodeHash && account.passcodeSalt);
+}
+function matchesPasscode(account, input) {
+  if (!activeAccount(account) || !acceptableCode(input)) return false;
+  if (account.defaultPasscode === 'yes') input = input.trim().toUpperCase().replace(/\s/g, '');
+  return sameSecret(account.passcodeHash, passwordHash(account.passcodeSalt, input));
+}
+function setPasscode(account, passcode, isDefault) {
+  account.passcodeSalt = Utilities.getUuid();
+  account.passcodeHash = passwordHash(account.passcodeSalt, passcode);
+  account.defaultPasscode = isDefault ? 'yes' : 'no';
+}
+function accountPublic(account) {
+  return { accountId: account.accountId, name: account.name, flat: account.flat };
+}
+function adminAccounts(accounts) {
+  return accounts.map(account => Object.assign(accountPublic(account), {
+    status: account.status || 'Pending', defaultPasscode: account.defaultPasscode === 'yes'
+  })).sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
+}
+function approvedAccounts(accounts) {
+  return accounts.filter(activeAccount).map(accountPublic)
+    .sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
+}
 function getReadersSheet() {
   const file = SpreadsheetApp.getActiveSpreadsheet();
   let sheet = file.getSheetByName('Readers');
   if (!sheet) sheet = file.insertSheet('Readers');
-  if (sheet.getMaxColumns() < 2) sheet.insertColumnsAfter(sheet.getMaxColumns(), 2 - sheet.getMaxColumns());
+  if (sheet.getMaxColumns() < ACCOUNT_HEADERS.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), ACCOUNT_HEADERS.length - sheet.getMaxColumns());
+  }
+  const headerRange = sheet.getRange(1, 1, 1, ACCOUNT_HEADERS.length);
   if (!sheet.getLastRow()) {
-    sheet.getRange(1, 1, 1, 2).setNumberFormat('@').setValues([['name', 'flat']]);
-  } else {
-    const header = sheet.getRange(1, 1, 1, 2).getDisplayValues()[0];
-    if (header[0] !== 'name' || header[1] !== 'flat') {
-      throw new Error('Unexpected Readers sheet headers. Expected name and flat.');
+    headerRange.setNumberFormat('@').setValues([ACCOUNT_HEADERS]);
+    return sheet;
+  }
+  const header = headerRange.getDisplayValues()[0];
+  if (header[0] !== 'name' || header[1] !== 'flat') throw new Error('Unexpected Readers sheet headers. Expected name and flat.');
+  for (let i = 2; i < ACCOUNT_HEADERS.length; i++) {
+    if (header[i] === ACCOUNT_HEADERS[i]) continue;
+    if (header[i] || (sheet.getLastRow() > 1 && !sheet.getRange(2, i + 1, sheet.getLastRow() - 1, 1).isBlank())) {
+      throw new Error('Unexpected data in Readers account columns. Back up the sheet before upgrading.');
     }
   }
+  if (ACCOUNT_HEADERS.some((h, i) => h !== header[i])) headerRange.setNumberFormat('@').setValues([ACCOUNT_HEADERS]);
   return sheet;
 }
-function syncReaders(sheet, books, user) {
+function readAccounts(sheet) {
   const count = sheet.getLastRow() - 1;
-  const existing = count > 0 ? sheet.getRange(2, 1, count, 2).getDisplayValues() : [];
-  const directory = new Map();
-  for (const [name, flat] of existing) {
-    const reader = readerIdentity(name, flat);
-    if (reader.name && reader.flat) directory.set(readerKey(reader), reader);
+  if (count < 1) return [];
+  const unique = new Map();
+  return sheet.getRange(2, 1, count, ACCOUNT_HEADERS.length).getDisplayValues().map((r, i) => {
+    const account = Object.fromEntries(ACCOUNT_HEADERS.map((h, j) => [h, r[j]]));
+    Object.assign(account, readerIdentity(account.name, account.flat));
+    account._row = i + 2;
+    return account;
+  }).filter(account => {
+    if (!account.name || !account.flat) return false;
+    const key = readerKey(account);
+    if (unique.has(key)) return false;
+    unique.set(key, true);
+    return true;
+  });
+}
+function saveAccount(sheet, account) {
+  if (!account._row) account._row = sheet.getLastRow() + 1;
+  if (account._row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), account._row - sheet.getMaxRows());
+  sheet.getRange(account._row, 1, 1, ACCOUNT_HEADERS.length).setNumberFormat('@')
+    .setValues([ACCOUNT_HEADERS.map(h => account[h] || '')]);
+}
+function preparePendingAccounts(sheet, books) {
+  const accounts = readAccounts(sheet);
+  const index = new Map(accounts.map(account => [readerKey(account), account]));
+  for (const account of accounts) {
+    if (!account.accountId || !['Pending', 'Approved', 'Disabled'].includes(account.status)) {
+      account.accountId = account.accountId || Utilities.getUuid();
+      account.status = 'Pending';
+      account.passcodeHash = account.passcodeSalt = account.defaultPasscode = '';
+      saveAccount(sheet, account);
+    }
   }
-  const additions = [];
-  const add = (reader) => {
-    if (!reader.name || !reader.flat || directory.has(readerKey(reader))) return;
-    directory.set(readerKey(reader), reader);
-    additions.push([reader.name, reader.flat]);
-  };
-  // Seed from current book ownership and active loans, then remember the authenticated reader.
   for (const book of books) {
-    add(readerIdentity(book.ownerName, book.ownerFlat));
-    add(readerIdentity(book.borrowerName, book.borrowerFlat));
+    for (const identity of [readerIdentity(book.ownerName, book.ownerFlat), readerIdentity(book.borrowerName, book.borrowerFlat)]) {
+      if (!identity.name || !identity.flat || index.has(readerKey(identity))) continue;
+      const account = Object.assign(identity, { accountId: Utilities.getUuid(), status: 'Pending' });
+      saveAccount(sheet, account);
+      index.set(readerKey(account), account);
+    }
   }
-  add(readerIdentity(user.name, user.flat));
-  if (additions.length) {
-    const start = sheet.getLastRow() + 1;
-    const last = start + additions.length - 1;
-    if (last > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), last - sheet.getMaxRows());
-    sheet.getRange(start, 1, additions.length, 2).setNumberFormat('@').setValues(additions);
+  return readAccounts(sheet);
+}
+function approveAccount(sheet, account) {
+  account.accountId = account.accountId || Utilities.getUuid();
+  account.status = 'Approved';
+  setPasscode(account, account.flat, true);
+  saveAccount(sheet, account);
+}
+function adminAction(req, sheet, accounts) {
+  if (req.action === 'adminList') return { accounts: adminAccounts(accounts) };
+  if (req.action === 'adminAdd') {
+    const identity = readerIdentity(req.ownerName, req.ownerFlat);
+    if (!identity.name || !identity.flat) throw new Error('Enter owner name and flat number');
+    let account = accounts.find(x => readerKey(x) === readerKey(identity));
+    if (account && activeAccount(account)) throw new Error('This reader is already approved');
+    if (!account) account = identity;
+    approveAccount(sheet, account);
+  } else {
+    const account = accounts.find(x => x.accountId === req.accountId);
+    if (!account) throw new Error('Reader not found');
+    if (req.action === 'adminApprove') {
+      if (activeAccount(account)) throw new Error('This reader is already approved');
+      approveAccount(sheet, account);
+    } else if (req.action === 'adminReset') {
+      if (!activeAccount(account)) throw new Error('Approve this reader first');
+      setPasscode(account, account.flat, true);
+      saveAccount(sheet, account);
+    } else if (req.action === 'adminDisable') {
+      account.status = 'Disabled';
+      account.passcodeHash = account.passcodeSalt = account.defaultPasscode = '';
+      saveAccount(sheet, account);
+    } else {
+      throw new Error('Unknown admin action');
+    }
   }
-  return [...directory.values()].sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
+  return { accounts: adminAccounts(readAccounts(sheet)) };
+}
+function cache() {
+  return CacheService.getScriptCache();
+}
+function tokenKey(token) {
+  return typeof token === 'string' && /^[a-zA-Z0-9-]{40,100}$/.test(token) ? 'session-' + token : '';
+}
+function adminVersion() {
+  return passwordHash('admin-session', adminSecret());
+}
+function issueSession(role, account) {
+  const token = Utilities.getUuid() + Utilities.getUuid();
+  const session = role === 'admin'
+    ? { role, version: adminVersion() }
+    : { role, accountId: account.accountId, version: account.passcodeHash };
+  cache().put(tokenKey(token), JSON.stringify(session), SESSION_SECONDS);
+  return Object.assign({ token, role }, account ? accountPublic(account) : {},
+    { mustChange: Boolean(account && REQUIRE_CHANGE && account.defaultPasscode === 'yes'), defaultPasscode: Boolean(account && account.defaultPasscode === 'yes') });
+}
+function readSession(token) {
+  const key = tokenKey(token);
+  const raw = key && cache().get(key);
+  if (!raw) authError();
+  try { return JSON.parse(raw); } catch (_) { authError(); }
+}
+function removeSession(token) {
+  const key = tokenKey(token);
+  if (key) cache().remove(key);
+}
+function checkThrottle(scope) {
+  if (Number(cache().get('failed-' + scope) || 0) >= (scope === 'admin' ? 8 : 10)) {
+    throw new Error('Too many unsuccessful attempts. Please try again in five minutes.');
+  }
+}
+function failedLogin(scope) {
+  const key = 'failed-' + scope;
+  cache().put(key, String(Number(cache().get(key) || 0) + 1), 300);
+  throw new Error('Incorrect passcode or no approved reader found');
+}
+function clearThrottle(scope) {
+  cache().remove('failed-' + scope);
 }
 
 function today() {
@@ -393,55 +705,103 @@ function reply(data) {
   };
 })();
 
-
-// Paste your Apps Script web app URL (ends with /exec) between the quotes
+// Injected from GitHub Actions secrets when building the Pages site.
 const API_URL = 'local-demo';
 
 const $ = id => document.getElementById(id);
-let user = null, books = [], readers = [], busy = false, serverToday = "";
+const STORAGE_KEY = 'library-phase1-demo-user';
+let user = null, books = [], readers = [], accounts = [], busy = false, serverToday = "";
+let adminMode = false, changing = false, loginMatches = [], flats = [];
+try {
+  const previous = JSON.parse(localStorage.getItem(STORAGE_KEY));
+  if (previous?.token && previous.role === 'reader') user = { token: previous.token, role: 'reader', name: previous.name, flat: previous.flat, accountId: previous.accountId, defaultPasscode: !!previous.defaultPasscode, mustChange: !!previous.mustChange };
+  else localStorage.removeItem(STORAGE_KEY); // invalidate earlier plaintext saved passcodes
+} catch (_) {}
 
-try { user = JSON.parse(localStorage.getItem('library-phase1-demo-user')); } catch (e) {}
-
-async function call(action, extra = {}) {
-  if (busy) return false;
+function saveSession(session) {
+  user = session;
+  try {
+    if (user.role === 'reader') localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
+    else localStorage.removeItem(STORAGE_KEY); // no persistent admin login on a shared device
+  } catch (_) {}
+}
+function resetSession() {
+  try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+  user = null; books = []; readers = []; accounts = []; loginMatches = []; serverToday = '';
+  adminMode = false; changing = false;
+  $('reader-login').reset();
+  $('admin-login').reset();
+  $('change-form').reset();
+  $('admin-add').reset();
+  $('login-account').replaceChildren();
+  $('search').value = '';
+  $('add-container').querySelector('form')?.reset();
+  $('add-panel').open = false;
+}
+function updateData(data) {
+  if (Array.isArray(data.books)) books = data.books;
+  if (Array.isArray(data.readers)) readers = data.readers;
+  if (Array.isArray(data.accounts)) accounts = data.accounts;
+  if (data.today) serverToday = data.today;
+}
+async function request(action, extra = {}) {
+  if (busy) return null;
   busy = true;
   document.querySelectorAll('button').forEach(b => b.disabled = true);
   $('msg').textContent = 'Please wait…';
   try {
-    const res = await demoFetch(API_URL, { method: 'POST', body: JSON.stringify({ ...user, ...extra, action }) });
+    const res = await demoFetch(API_URL, { method: 'POST', body: JSON.stringify({ ...extra, token: user?.token, action }) });
     const data = await res.json();
-    if (Array.isArray(data.books)) {
-      books = data.books;
-      readers = Array.isArray(data.readers) ? data.readers : readersFromBooks(books);
-    }
-    if (data.today) serverToday = data.today;
+    if (data.authRequired) resetSession();
+    if (data.mustChange && user) { user.mustChange = true; changing = true; }
+    updateData(data);
     if (data.error) throw new Error(data.error);
-    if (!Array.isArray(data.books)) throw new Error('Invalid library response');
     $('msg').textContent = '';
-    return true;
+    return data;
   } catch (err) {
     $('msg').textContent = err instanceof TypeError || err instanceof SyntaxError
       ? 'Could not reach the library. Please try again.' : err.message;
-    return false;
+    return null;
   } finally {
     busy = false;
     document.querySelectorAll('button').forEach(b => b.disabled = false);
     render();
   }
 }
-
-// The API supplies the directory; use current book identities as a compatibility fallback.
-function readersFromBooks(list) {
-  const unique = new Map();
-  for (const b of list) {
-    for (const [name, flat] of [[b.ownerName, b.ownerFlat], [b.borrowerName, b.borrowerFlat]]) {
-      if (!name || !flat) continue;
-      const key = JSON.stringify([name.toLowerCase(), flat.toUpperCase().replace(/\s/g, '')]);
-      if (!unique.has(key)) unique.set(key, { name, flat });
-    }
-  }
-  return [...unique.values()];
+async function call(action, extra = {}) {
+  return Boolean(await request(action, extra));
 }
+function setMatches(matches) {
+  loginMatches = matches;
+  const select = $('login-account');
+  select.replaceChildren();
+  const prompt = el('option', 'Select your name');
+  prompt.value = '';
+  select.append(prompt);
+  matches.forEach(account => {
+    const option = el('option', account.name);
+    option.value = account.accountId;
+    select.append(option);
+  });
+  if (matches.length === 1) select.value = matches[0].accountId;
+  render();
+}
+async function loadFlats() {
+  const data = await request('readerDirectory');
+  if (!data || !Array.isArray(data.flats)) {
+    if (data) $('msg').textContent = 'Please update the library backend to the latest version.';
+    return;
+  }
+  const select = $('login-flat'), value = select.value;
+  flats = data.flats;
+  const prompt = el('option', flats.length ? 'Select your flat' : 'No approved flats yet');
+  prompt.value = '';
+  select.replaceChildren(prompt);
+  flats.forEach(flat => { const option = el('option', flat); option.value = flat; select.append(option); });
+  select.value = flats.includes(value) ? value : '';
+  render();
+}
+
 // Builds elements with textContent, so book names can never run as code
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -623,45 +983,129 @@ function card(book) {
   return box;
 }
 
+function renderAdmin() {
+  const list = $('admin-list');
+  list.replaceChildren();
+  if (!accounts.length) list.append(el('p', 'No reader accounts yet.'));
+  accounts.forEach(account => {
+    const box = el('div', '', 'card');
+    box.append(el('h3', account.name + ' · ' + account.flat),
+      el('p', account.status + (account.status === 'Approved' ? (account.defaultPasscode ? ' · Initial passcode' : ' · Custom passcode') : '')));
+    const row = el('div', '', 'row');
+    if (account.status === 'Approved') {
+      row.append(button('Reset passcode', () => {
+        if (confirm('Reset this reader to their flat number?')) call('adminReset', { accountId: account.accountId });
+      }, 'light'));
+      row.append(button('Disable', () => {
+        if (confirm('Disable access for this reader?')) call('adminDisable', { accountId: account.accountId });
+      }, 'light'));
+    } else {
+      row.append(button('Approve', () => call('adminApprove', { accountId: account.accountId })));
+    }
+    box.append(row);
+    list.append(box);
+  });
+}
 function render() {
-  $('login').hidden = !!user;
-  $('app').hidden = $('logout').hidden = !user;
-  if (!user) return;
-  $('hello').textContent = `Hi ${user.name} from ${user.flat}!`;
-  const q = $('search').value.toLowerCase();
-  const shown = books
-    .filter(b => `${b.title} ${b.ownerName} ${b.ownerFlat}`.toLowerCase().includes(q))
-    .sort((x, y) => x.title.localeCompare(y.title));
-  $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', 'No books to show yet.')]));
+  const signedIn = Boolean(user);
+  const admin = user?.role === 'admin';
+  const reader = user?.role === 'reader';
+  $('login').hidden = signedIn;
+  $('logout').hidden = !signedIn;
+  $('reader-login').hidden = adminMode;
+  $('show-admin').hidden = adminMode;
+  $('reload-flats').hidden = adminMode;
+  $('admin-login').hidden = !adminMode;
+  $('account-picker').hidden = loginMatches.length === 0;
+  $('login-account').required = loginMatches.length > 0;
+  $('reader-submit').textContent = loginMatches.length ? 'Log in' : 'Log in';
+  $('admin-panel').hidden = !admin;
+  $('change-panel').hidden = !reader || !(changing || user?.mustChange);
+  $('cancel-change').hidden = Boolean(user?.mustChange);
+  $('app').hidden = !reader || changing || user?.mustChange;
+  if (admin) renderAdmin();
+  if (reader && !$('app').hidden) {
+    $('hello').textContent = 'Hi ' + user.name + ' from ' + user.flat + '!';
+    $('initial-warning').hidden = !user.defaultPasscode;
+    const q = $('search').value.toLowerCase();
+    const shown = books.filter(b => [b.title, b.ownerName, b.ownerFlat].join(' ').toLowerCase().includes(q))
+      .sort((x, y) => x.title.localeCompare(y.title));
+    $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', 'No books to show yet.')]));
+  }
   if (busy) document.querySelectorAll('button').forEach(b => b.disabled = true);
 }
 
-$('login').onsubmit = async e => {
+$('reader-login').onsubmit = async e => {
   e.preventDefault();
-  user = {
-    name: $('name').value.replace(/\s+/g, ' ').trim().replace(/^[=+\-@' ]+/, ''),
-    flat: $('flat').value.trim().replace(/^[=+\-@' ]+/, '').replace(/\s/g, '').toUpperCase(),
-    passcode: $('passcode').value
-  };
-  if (await call('list')) {
-    try { localStorage.setItem('library-phase1-demo-user', JSON.stringify(user)); } catch (err) {}
-  } else {
-    user = null;
-    render();
+  const flat = $('login-flat').value, passcode = $('reader-passcode').value;
+  if (!flat || !passcode) return;
+  if (!loginMatches.length) {
+    const data = await request('readerLookup', { flat, passcode });
+    if (!data || !Array.isArray(data.matches) || !data.matches.length) return;
+    setMatches(data.matches);
+    if (loginMatches.length > 1) return;
   }
+  const accountId = $('login-account').value;
+  if (!accountId) return;
+  const data = await request('readerLogin', { flat, passcode, accountId });
+  if (!data?.session || data.session.role !== 'reader') return;
+  saveSession(data.session);
+  $('reader-login').reset();
+  setMatches([]);
+  changing = Boolean(user.mustChange);
+  render();
+  if (!changing) await call('list');
+};
+$('login-flat').onchange = () => setMatches([]);
+$('reader-passcode').oninput = () => { if (loginMatches.length) setMatches([]); };
+$('reload-flats').onclick = loadFlats;
+$('show-admin').onclick = () => { adminMode = true; $('reader-passcode').value = ''; setMatches([]); $('msg').textContent = ''; render(); };
+$('back-reader').onclick = () => { adminMode = false; $('admin-login').reset(); $('msg').textContent = ''; render(); loadFlats(); };
+$('admin-login').onsubmit = async e => {
+  e.preventDefault();
+  const data = await request('adminLogin', { passcode: $('admin-passcode').value });
+  $('admin-login').reset();
+  if (data?.session?.role === 'admin') { saveSession(data.session); render(); }
+};
+$('admin-add').onsubmit = async e => {
+  e.preventDefault();
+  if (await call('adminAdd', { ownerName: $('owner-name').value, ownerFlat: $('owner-flat').value })) $('admin-add').reset();
+};
+$('admin-refresh').onclick = () => call('adminList');
+$('change-code').onclick = () => { changing = true; $('change-form').reset(); $('msg').textContent = ''; render(); };
+$('cancel-change').onclick = () => { changing = false; $('change-form').reset(); $('msg').textContent = ''; render(); };
+$('change-form').onsubmit = async e => {
+  e.preventDefault();
+  if ($('new-code').value !== $('confirm-code').value) {
+    $('msg').textContent = 'New passcodes do not match';
+    return;
+  }
+  const data = await request('changePasscode', { currentPasscode: $('current-code').value, newPasscode: $('new-code').value });
+  if (!data?.session) return;
+  saveSession(data.session);
+  changing = false;
+  $('change-form').reset();
+  render();
+  await call('list');
 };
 
 $('add-container').append(detailsForm(null));
 $('refresh').onclick = () => call('list');
 $('search').oninput = render;
 $('search').form.onsubmit = e => e.preventDefault();
-$('logout').onclick = () => {
-  try { localStorage.removeItem('library-phase1-demo-user'); } catch (e) {}
-  user = null; books = []; readers = []; serverToday = ''; $('login').reset(); $('add-container').querySelector('form').reset(); $('add-panel').open = false; $('search').value = ''; $('msg').textContent = ''; render();
+$('logout').onclick = async () => {
+  await request('logout');
+  resetSession();
+  $('msg').textContent = '';
+  render();
+  await loadFlats();
 };
 
 render();
-if (user) call('list').then(ok => { if (!ok) { user = null; books = []; readers = []; try { localStorage.removeItem('library-phase1-demo-user'); } catch (_) {} render(); } });
+if (user) call('list').then(ok => {
+  if (!ok && !user) loadFlats();
+});
+else loadFlats();
 </script>
 </body>
 </html>

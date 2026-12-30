@@ -1,5 +1,5 @@
 // Kids Book Library — Phase 1. Bound to the Google Sheet.
-// Set PASSCODE in Apps Script > Project Settings > Script properties.
+// PASSCODE: admin only. READER_PEPPER is generated automatically and must remain private.
 const HEADERS = ['id', 'title', 'ownerName', 'ownerFlat', 'borrowerName', 'borrowerFlat', 'from', 'to',
   'author', 'genre', 'language', 'recommendedAge', 'description', 'loanId'];
 const HISTORY_HEADERS = ['loanId', 'bookId', 'title', 'author', 'genre', 'language', 'ownerName', 'ownerFlat',
@@ -12,26 +12,92 @@ const AGES = ['0–3', '4–6', '7–9', '10–12', '13+', 'All Ages'];
 
 function doPost(e) {
   const lock = LockService.getScriptLock();
-  let locked = false, sheet = null, readers = null;
+  let locked = false, sheet = null, readers = null, readerAuthorized = false;
   try {
     const req = JSON.parse(e.postData.contents);
-    const passcode = PropertiesService.getScriptProperties().getProperty('PASSCODE');
-    if (!passcode || req.passcode !== passcode) throw new Error('Wrong secret code');
-    const user = { name: clean(req.name, 30), flat: clean(req.flat, 10).toUpperCase().replace(/\s/g, '') };
-    if (!user.name || !user.flat) throw new Error('Enter your name and flat number');
-
     lock.waitLock(20000);
     locked = true;
+
+    if (req.action === 'adminLogin') {
+      checkThrottle('admin');
+      if (!sameSecret(adminSecret(), req.passcode)) failedLogin('admin');
+      clearThrottle('admin');
+      pepper(true);
+      const accounts = preparePendingAccounts(getReadersSheet(), readBooks(getSheet()));
+      SpreadsheetApp.flush();
+      return reply({ session: issueSession('admin'), accounts: adminAccounts(accounts) });
+    }
+    if (req.action === 'readerLookup' || req.action === 'readerLogin' || req.action === 'readerDirectory') {
+      const accounts = readAccounts(getReadersSheet());
+      if (req.action === 'readerDirectory') {
+        const flats = [...new Set(accounts.filter(activeAccount).map(account => account.flat))]
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        return reply({ flats }); // no names, account IDs or credential fields before authentication
+      }
+      const flat = readerIdentity('', req.flat).flat;
+      if (!flat) throw new Error('Select your flat number');
+      const scope = 'reader-' + flat;
+      checkThrottle(scope);
+      if (req.action === 'readerLookup') {
+        const matches = accounts.filter(account => account.flat === flat && matchesPasscode(account, req.passcode)).map(accountPublic);
+        if (!matches.length) failedLogin(scope);
+        clearThrottle(scope);
+        return reply({ matches });
+      }
+      const account = accounts.find(x => x.accountId === req.accountId && x.flat === flat);
+      if (!account || !matchesPasscode(account, req.passcode)) failedLogin(scope);
+      clearThrottle(scope);
+      return reply({ session: issueSession('reader', account) });
+    }
+
+    const session = readSession(req.token);
+    if (req.action === 'logout') {
+      removeSession(req.token);
+      return reply({ ok: true });
+    }
+    if (session.role === 'admin') {
+      if (!adminSecret() || !sameSecret(session.version, adminVersion())) authError();
+      const result = adminAction(req, getReadersSheet(), readAccounts(getReadersSheet()));
+      SpreadsheetApp.flush();
+      return reply(result);
+    }
+    if (session.role !== 'reader') authError();
+    const accountsSheet = getReadersSheet();
+    const accounts = readAccounts(accountsSheet);
+    const account = accounts.find(x => x.accountId === session.accountId);
+    if (!account || !activeAccount(account) || !sameSecret(session.version, account.passcodeHash)) authError();
+
+    if (req.action === 'changePasscode') {
+      if (!matchesPasscode(account, req.currentPasscode)) throw new Error('Current passcode is incorrect');
+      const newCode = req.newPasscode;
+      if (typeof newCode !== 'string' || newCode.length < 6 || newCode.length > 64 ||
+          newCode.trim() !== newCode || newCode.toUpperCase().replace(/\s/g, '') === account.flat ||
+          matchesPasscode(account, newCode)) {
+        throw new Error('Choose a different passcode of 6 to 64 characters, not your flat number');
+      }
+      setPasscode(account, newCode, false);
+      saveAccount(accountsSheet, account);
+      SpreadsheetApp.flush();
+      removeSession(req.token);
+      return reply({ session: issueSession('reader', account) });
+    }
+    if (REQUIRE_CHANGE && account.defaultPasscode === 'yes') {
+      return reply({ error: 'Change your initial passcode before using the library', mustChange: true });
+    }
+
+    readerAuthorized = true;
+    const user = { name: account.name, flat: account.flat };
+    readers = approvedAccounts(accounts).map(({ name, flat }) => ({ name, flat }));
     sheet = getSheet();
     const history = getBorrowHistorySheet();
-    readers = syncReaders(getReadersSheet(), readBooks(sheet), user);
+    if (!['list', 'add', 'edit', 'borrow', 'lend', 'return', 'remove'].includes(req.action)) throw new Error('Unknown reader action');
     if (req.action !== 'list') handle(sheet, req, user, readers, history);
-    SpreadsheetApp.flush(); // commit writes before releasing the script-wide lock
+    SpreadsheetApp.flush();
     return reply({ books: readBooks(sheet), readers, today: today() });
   } catch (err) {
     const result = { error: err.message };
-    // Refresh stale cards after an authorized request fails, without leaking data on failed login.
-    if (locked && sheet) {
+    if (err.authRequired) result.authRequired = true;
+    if (readerAuthorized && sheet) {
       try { SpreadsheetApp.flush(); result.books = readBooks(sheet); result.today = today(); if (readers) result.readers = readers; } catch (_) {}
     }
     return reply(result);
@@ -166,48 +232,211 @@ function readerIdentity(name, flat) {
 function readerKey(reader) {
   return JSON.stringify([reader.name.toLowerCase(), reader.flat]);
 }
+const ACCOUNT_HEADERS = ['name', 'flat', 'accountId', 'status', 'passcodeHash', 'passcodeSalt', 'defaultPasscode'];
+const REQUIRE_CHANGE = false;
+const SESSION_SECONDS = 21600;
+
+function authError(message) {
+  const err = new Error(message || 'Please log in again');
+  err.authRequired = true;
+  throw err;
+}
+function adminSecret() {
+  return PropertiesService.getScriptProperties().getProperty('PASSCODE') || '';
+}
+function pepper(create) {
+  const properties = PropertiesService.getScriptProperties();
+  let value = properties.getProperty('READER_PEPPER');
+  if (!value && create) {
+    value = Utilities.getUuid() + Utilities.getUuid();
+    properties.setProperty('READER_PEPPER', value);
+  }
+  if (!value) throw new Error('Ask the admin to set up reader accounts first');
+  return value;
+}
+function md5(value) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, value, Utilities.Charset.UTF_8)
+    .map(byte => (byte & 255).toString(16).padStart(2, '0')).join('');
+}
+function passwordHash(salt, passcode) {
+  return md5(JSON.stringify([salt, pepper(false), passcode]));
+}
+function sameSecret(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+function acceptableCode(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64;
+}
+function activeAccount(account) {
+  return account.status === 'Approved' && Boolean(account.accountId && account.passcodeHash && account.passcodeSalt);
+}
+function matchesPasscode(account, input) {
+  if (!activeAccount(account) || !acceptableCode(input)) return false;
+  if (account.defaultPasscode === 'yes') input = input.trim().toUpperCase().replace(/\s/g, '');
+  return sameSecret(account.passcodeHash, passwordHash(account.passcodeSalt, input));
+}
+function setPasscode(account, passcode, isDefault) {
+  account.passcodeSalt = Utilities.getUuid();
+  account.passcodeHash = passwordHash(account.passcodeSalt, passcode);
+  account.defaultPasscode = isDefault ? 'yes' : 'no';
+}
+function accountPublic(account) {
+  return { accountId: account.accountId, name: account.name, flat: account.flat };
+}
+function adminAccounts(accounts) {
+  return accounts.map(account => Object.assign(accountPublic(account), {
+    status: account.status || 'Pending', defaultPasscode: account.defaultPasscode === 'yes'
+  })).sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
+}
+function approvedAccounts(accounts) {
+  return accounts.filter(activeAccount).map(accountPublic)
+    .sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
+}
 function getReadersSheet() {
   const file = SpreadsheetApp.getActiveSpreadsheet();
   let sheet = file.getSheetByName('Readers');
   if (!sheet) sheet = file.insertSheet('Readers');
-  if (sheet.getMaxColumns() < 2) sheet.insertColumnsAfter(sheet.getMaxColumns(), 2 - sheet.getMaxColumns());
+  if (sheet.getMaxColumns() < ACCOUNT_HEADERS.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), ACCOUNT_HEADERS.length - sheet.getMaxColumns());
+  }
+  const headerRange = sheet.getRange(1, 1, 1, ACCOUNT_HEADERS.length);
   if (!sheet.getLastRow()) {
-    sheet.getRange(1, 1, 1, 2).setNumberFormat('@').setValues([['name', 'flat']]);
-  } else {
-    const header = sheet.getRange(1, 1, 1, 2).getDisplayValues()[0];
-    if (header[0] !== 'name' || header[1] !== 'flat') {
-      throw new Error('Unexpected Readers sheet headers. Expected name and flat.');
+    headerRange.setNumberFormat('@').setValues([ACCOUNT_HEADERS]);
+    return sheet;
+  }
+  const header = headerRange.getDisplayValues()[0];
+  if (header[0] !== 'name' || header[1] !== 'flat') throw new Error('Unexpected Readers sheet headers. Expected name and flat.');
+  for (let i = 2; i < ACCOUNT_HEADERS.length; i++) {
+    if (header[i] === ACCOUNT_HEADERS[i]) continue;
+    if (header[i] || (sheet.getLastRow() > 1 && !sheet.getRange(2, i + 1, sheet.getLastRow() - 1, 1).isBlank())) {
+      throw new Error('Unexpected data in Readers account columns. Back up the sheet before upgrading.');
     }
   }
+  if (ACCOUNT_HEADERS.some((h, i) => h !== header[i])) headerRange.setNumberFormat('@').setValues([ACCOUNT_HEADERS]);
   return sheet;
 }
-function syncReaders(sheet, books, user) {
+function readAccounts(sheet) {
   const count = sheet.getLastRow() - 1;
-  const existing = count > 0 ? sheet.getRange(2, 1, count, 2).getDisplayValues() : [];
-  const directory = new Map();
-  for (const [name, flat] of existing) {
-    const reader = readerIdentity(name, flat);
-    if (reader.name && reader.flat) directory.set(readerKey(reader), reader);
+  if (count < 1) return [];
+  const unique = new Map();
+  return sheet.getRange(2, 1, count, ACCOUNT_HEADERS.length).getDisplayValues().map((r, i) => {
+    const account = Object.fromEntries(ACCOUNT_HEADERS.map((h, j) => [h, r[j]]));
+    Object.assign(account, readerIdentity(account.name, account.flat));
+    account._row = i + 2;
+    return account;
+  }).filter(account => {
+    if (!account.name || !account.flat) return false;
+    const key = readerKey(account);
+    if (unique.has(key)) return false;
+    unique.set(key, true);
+    return true;
+  });
+}
+function saveAccount(sheet, account) {
+  if (!account._row) account._row = sheet.getLastRow() + 1;
+  if (account._row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), account._row - sheet.getMaxRows());
+  sheet.getRange(account._row, 1, 1, ACCOUNT_HEADERS.length).setNumberFormat('@')
+    .setValues([ACCOUNT_HEADERS.map(h => account[h] || '')]);
+}
+function preparePendingAccounts(sheet, books) {
+  const accounts = readAccounts(sheet);
+  const index = new Map(accounts.map(account => [readerKey(account), account]));
+  for (const account of accounts) {
+    if (!account.accountId || !['Pending', 'Approved', 'Disabled'].includes(account.status)) {
+      account.accountId = account.accountId || Utilities.getUuid();
+      account.status = 'Pending';
+      account.passcodeHash = account.passcodeSalt = account.defaultPasscode = '';
+      saveAccount(sheet, account);
+    }
   }
-  const additions = [];
-  const add = (reader) => {
-    if (!reader.name || !reader.flat || directory.has(readerKey(reader))) return;
-    directory.set(readerKey(reader), reader);
-    additions.push([reader.name, reader.flat]);
-  };
-  // Seed from current book ownership and active loans, then remember the authenticated reader.
   for (const book of books) {
-    add(readerIdentity(book.ownerName, book.ownerFlat));
-    add(readerIdentity(book.borrowerName, book.borrowerFlat));
+    for (const identity of [readerIdentity(book.ownerName, book.ownerFlat), readerIdentity(book.borrowerName, book.borrowerFlat)]) {
+      if (!identity.name || !identity.flat || index.has(readerKey(identity))) continue;
+      const account = Object.assign(identity, { accountId: Utilities.getUuid(), status: 'Pending' });
+      saveAccount(sheet, account);
+      index.set(readerKey(account), account);
+    }
   }
-  add(readerIdentity(user.name, user.flat));
-  if (additions.length) {
-    const start = sheet.getLastRow() + 1;
-    const last = start + additions.length - 1;
-    if (last > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), last - sheet.getMaxRows());
-    sheet.getRange(start, 1, additions.length, 2).setNumberFormat('@').setValues(additions);
+  return readAccounts(sheet);
+}
+function approveAccount(sheet, account) {
+  account.accountId = account.accountId || Utilities.getUuid();
+  account.status = 'Approved';
+  setPasscode(account, account.flat, true);
+  saveAccount(sheet, account);
+}
+function adminAction(req, sheet, accounts) {
+  if (req.action === 'adminList') return { accounts: adminAccounts(accounts) };
+  if (req.action === 'adminAdd') {
+    const identity = readerIdentity(req.ownerName, req.ownerFlat);
+    if (!identity.name || !identity.flat) throw new Error('Enter owner name and flat number');
+    let account = accounts.find(x => readerKey(x) === readerKey(identity));
+    if (account && activeAccount(account)) throw new Error('This reader is already approved');
+    if (!account) account = identity;
+    approveAccount(sheet, account);
+  } else {
+    const account = accounts.find(x => x.accountId === req.accountId);
+    if (!account) throw new Error('Reader not found');
+    if (req.action === 'adminApprove') {
+      if (activeAccount(account)) throw new Error('This reader is already approved');
+      approveAccount(sheet, account);
+    } else if (req.action === 'adminReset') {
+      if (!activeAccount(account)) throw new Error('Approve this reader first');
+      setPasscode(account, account.flat, true);
+      saveAccount(sheet, account);
+    } else if (req.action === 'adminDisable') {
+      account.status = 'Disabled';
+      account.passcodeHash = account.passcodeSalt = account.defaultPasscode = '';
+      saveAccount(sheet, account);
+    } else {
+      throw new Error('Unknown admin action');
+    }
   }
-  return [...directory.values()].sort((a, b) => a.name.localeCompare(b.name) || a.flat.localeCompare(b.flat));
+  return { accounts: adminAccounts(readAccounts(sheet)) };
+}
+function cache() {
+  return CacheService.getScriptCache();
+}
+function tokenKey(token) {
+  return typeof token === 'string' && /^[a-zA-Z0-9-]{40,100}$/.test(token) ? 'session-' + token : '';
+}
+function adminVersion() {
+  return passwordHash('admin-session', adminSecret());
+}
+function issueSession(role, account) {
+  const token = Utilities.getUuid() + Utilities.getUuid();
+  const session = role === 'admin'
+    ? { role, version: adminVersion() }
+    : { role, accountId: account.accountId, version: account.passcodeHash };
+  cache().put(tokenKey(token), JSON.stringify(session), SESSION_SECONDS);
+  return Object.assign({ token, role }, account ? accountPublic(account) : {},
+    { mustChange: Boolean(account && REQUIRE_CHANGE && account.defaultPasscode === 'yes'), defaultPasscode: Boolean(account && account.defaultPasscode === 'yes') });
+}
+function readSession(token) {
+  const key = tokenKey(token);
+  const raw = key && cache().get(key);
+  if (!raw) authError();
+  try { return JSON.parse(raw); } catch (_) { authError(); }
+}
+function removeSession(token) {
+  const key = tokenKey(token);
+  if (key) cache().remove(key);
+}
+function checkThrottle(scope) {
+  if (Number(cache().get('failed-' + scope) || 0) >= (scope === 'admin' ? 8 : 10)) {
+    throw new Error('Too many unsuccessful attempts. Please try again in five minutes.');
+  }
+}
+function failedLogin(scope) {
+  const key = 'failed-' + scope;
+  cache().put(key, String(Number(cache().get(key) || 0) + 1), 300);
+  throw new Error('Incorrect passcode or no approved reader found');
+}
+function clearThrottle(scope) {
+  cache().remove('failed-' + scope);
 }
 
 function today() {
