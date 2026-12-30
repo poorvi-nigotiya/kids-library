@@ -338,7 +338,6 @@ body.guest-view .hero { padding-top:12px; }
 .card-title-copy { flex:1; min-width:0; }
 .card-title-copy h3 { padding-top:0; margin-bottom:4px; }
 .card .book-status, #guest-list .card .book-status { margin:0 0 8px; padding:3px 10px; font-size:.85rem; }
-.card .borrowed-dates { margin-top:8px; color:var(--muted); }
 #guest-list .card h3 { margin-bottom:4px; }
 </style>
 </head>
@@ -689,7 +688,12 @@ function card(book) {
   const header = el('div', '', 'card-title');
   const titleCopy = el('div', '', 'card-title-copy');
   const ownerActions = el('div', '', 'book-actions');
-  titleCopy.append(title, el('p', blocked ? 'Borrowed' : 'Available', 'book-status ' + (blocked ? 'taken' : 'free')));
+  const borrowedDate = nice(book.from);
+  const endDate = nice(book.to);
+  const statusText = blocked
+    ? 'Borrowed' + (borrowedDate !== 'date not set' ? ' - ' + borrowedDate + (endDate !== 'date not set' ? ' to ' + endDate : '') : '')
+    : 'Available';
+  titleCopy.append(title, el('p', statusText, 'book-status ' + (blocked ? 'taken' : 'free')));
   header.append(titleCopy);
   if (mine) header.append(ownerActions);
   box.append(header);
@@ -712,7 +716,6 @@ function card(book) {
   if (blocked) {
     const who = isMe(book.borrowerName, book.borrowerFlat) ? 'you' : (book.borrowerName || 'Unknown borrower') + (book.borrowerFlat ? ` (${book.borrowerFlat})` : '');
     box.append(
-      el('p', `Blocked from ${nice(book.from)}${book.to ? ' to ' + nice(book.to) : ''}`, 'borrowed-dates'),
       el('p', `Borrowed by ${who}${book.to && book.to < today() ? ' · Overdue' : ''}`));
     if (mine || isMe(book.borrowerName, book.borrowerFlat)) {
       const returnForm = el('form');
