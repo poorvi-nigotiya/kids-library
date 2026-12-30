@@ -261,11 +261,11 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
 }
 
 /* Compact login controls and accessible text links */
-#open-access, #login-request-access, #show-admin {
+#login-request-access, #show-admin {
   background:none; border:0; color:var(--dark); text-decoration:underline;
   font-size:.85rem; font-weight:400; padding:3px 5px; min-height:28px;
 }
-#open-access:not(:disabled):hover, #login-request-access:not(:disabled):hover, #show-admin:not(:disabled):hover {
+#login-request-access:not(:disabled):hover, #show-admin:not(:disabled):hover {
   background:none; box-shadow:none; color:#123D27;
 }
 .flat-select-row { display:flex; align-items:stretch; gap:8px; }
@@ -285,17 +285,20 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
 .book-action.remove-action { color:#A34332; }
 .book-action.remove-action:not(:disabled):hover { background:#FCE5DE; }
 @media (max-width:600px) { .book-action { flex-basis:44px; width:44px; } }
+.greeting-controls { display:flex; flex-direction:column; align-items:flex-start; min-width:0; }
+.greeting-controls #change-code { padding-inline:0; text-align:left; }
 </style>
 </head>
 <body>
 <header class="site-header">
   <div class="wrap header-actions">
-    <strong id="hello"></strong>
-    <div class="auth-controls">
-      <button id="open-login" type="button">Login</button>
-      <button id="open-access" type="button">Request Access</button>
-      <button id="logout" type="button" hidden>Logout</button>
+    <div class="greeting-controls">
+      <strong id="hello"></strong>
       <button id="change-code" type="button" hidden>Change passcode</button>
+    </div>
+    <div class="auth-controls">
+      <button id="open-login" type="button">Signup/SignIn</button>
+      <button id="logout" type="button" hidden>Logout</button>
     </div>
   </div>
   <div class="wrap hero">
@@ -1410,7 +1413,6 @@ function render() {
   $('hello').textContent = signedIn ? 'Hi ' + (user.name || 'Admin') : '';
   $('open-login').hidden = signedIn;
   $('change-code').hidden = !reader || Boolean(changing || user?.mustChange);
-  $('open-access').hidden = signedIn;
   $('reader-navigation').hidden = !readerReady;
   $('nav-books').hidden = admin || (reader && !readerReady);
   $('nav-admin').hidden = !admin;
@@ -1486,12 +1488,11 @@ $('open-login').onclick = () => {
   guestMode = 'login'; adminMode = false; $('msg').textContent = ''; render();
   loadFlats();
 };
-$('open-access').onclick = () => {
+$('login-request-access').onclick = () => {
   guestMode = 'access'; adminMode = false;
   $('reader-passcode').value = ''; $('admin-login').reset();
   $('msg').textContent = ''; render();
 };
-$('login-request-access').onclick = $('open-access').onclick;
 $('cancel-access').onclick = () => { guestMode = ''; $('access-form').reset(); render(); };
 $('access-form').onsubmit = async e => {
   e.preventDefault();
