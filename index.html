@@ -322,9 +322,6 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
     <label class="details-field">Passcode
       <input id="reader-passcode" type="password" maxlength="64" autocomplete="current-password" required>
     </label>
-    <label id="account-picker" class="details-field" hidden>Your name
-      <select id="login-account"></select>
-    </label>
     <button id="reader-submit">Login</button>
     <div class="login-links">
       <button id="show-admin" type="button">Admin login</button>
@@ -395,7 +392,7 @@ const API_URL = '__API_URL__';
 const $ = id => document.getElementById(id);
 const STORAGE_KEY = 'library-user';
 let user = null, books = [], readers = [], accounts = [], busy = false, serverToday = "";
-let adminMode = false, changing = false, loginMatches = [], flats = [];
+let adminMode = false, changing = false, flats = [];
 let guestMode = "", catalog = [], catalogLoaded = false;
 let readerView = 'books';
 try {
@@ -413,14 +410,13 @@ function saveSession(session) {
 }
 function resetSession() {
   try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
-  user = null; books = []; readers = []; accounts = []; loginMatches = []; serverToday = '';
+  user = null; books = []; readers = []; accounts = []; serverToday = '';
   adminMode = false; changing = false; guestMode = ''; readerView = 'books';
   $('access-form').reset();
   $('reader-login').reset();
   $('admin-login').reset();
   $('change-form').reset();
   $('admin-add').reset();
-  $('login-account').replaceChildren();
   $('search').value = '';
   $('add-container').querySelector('form')?.reset();
   $('add-panel').open = false;
@@ -466,21 +462,6 @@ async function request(action, extra = {}) {
 }
 async function call(action, extra = {}) {
   return Boolean(await request(action, extra));
-}
-function setMatches(matches) {
-  loginMatches = matches;
-  const select = $('login-account');
-  select.replaceChildren();
-  const prompt = el('option', 'Select your name');
-  prompt.value = '';
-  select.append(prompt);
-  matches.forEach(account => {
-    const option = el('option', account.name);
-    option.value = account.accountId;
-    select.append(option);
-  });
-  if (matches.length === 1) select.value = matches[0].accountId;
-  render();
 }
 async function loadCatalog() {
   const data = await request('catalog');
@@ -757,7 +738,7 @@ function render() {
   $('nav-mine').classList.toggle('active', readerView === 'mine');
   $('nav-add').classList.toggle('active', readerView === 'add');
   $('nav-admin').classList.toggle('active', admin);
-  $('guest-catalog').hidden = signedIn;
+  $('guest-catalog').hidden = signedIn || guestMode === 'login';
   $('login').hidden = signedIn || guestMode !== 'login';
   $('access-panel').hidden = signedIn || guestMode !== 'access';
   $('logout').hidden = !signedIn;
@@ -765,8 +746,6 @@ function render() {
   $('show-admin').hidden = adminMode;
   $('reload-flats').hidden = adminMode;
   $('admin-login').hidden = !adminMode;
-  $('account-picker').hidden = loginMatches.length === 0;
-  $('login-account').required = loginMatches.length > 0;
   $('reader-submit').textContent = 'Login';
   $('admin-panel').hidden = !admin;
   $('change-panel').hidden = !reader || !(changing || user?.mustChange);
@@ -807,34 +786,29 @@ $('reader-login').onsubmit = async e => {
   e.preventDefault();
   const flat = $('login-flat').value, passcode = $('reader-passcode').value;
   if (!flat || !passcode) return;
-  if (!loginMatches.length) {
-    const data = await request('readerLookup', { flat, passcode });
-    if (!data || !Array.isArray(data.matches) || !data.matches.length) return;
-    setMatches(data.matches);
-    if (loginMatches.length > 1) return;
+  const lookup = await request('readerLookup', { flat, passcode });
+  if (!lookup || !Array.isArray(lookup.matches) || !lookup.matches.length) return;
+  if (lookup.matches.length !== 1) {
+    $('msg').textContent = 'More than one account uses this flat and passcode. Please contact the library admin.';
+    return;
   }
-  const accountId = $('login-account').value;
-  if (!accountId) return;
-  const data = await request('readerLogin', { flat, passcode, accountId });
+  const data = await request('readerLogin', { flat, passcode, accountId: lookup.matches[0].accountId });
   if (!data?.session || data.session.role !== 'reader') return;
   $('search').value = $('guest-search').value;
   saveSession(data.session);
   readerView = 'books';
   $('reader-login').reset();
-  setMatches([]);
   changing = Boolean(user.mustChange);
   render();
   if (!changing) await call('list');
 };
-$('login-flat').onchange = () => setMatches([]);
-$('reader-passcode').oninput = () => { if (loginMatches.length) setMatches([]); };
 $('open-login').onclick = () => {
   guestMode = 'login'; adminMode = false; $('msg').textContent = ''; render();
   loadFlats();
 };
 $('open-access').onclick = () => {
   guestMode = 'access'; adminMode = false;
-  $('reader-passcode').value = ''; $('admin-login').reset(); setMatches([]);
+  $('reader-passcode').value = ''; $('admin-login').reset();
   $('msg').textContent = ''; render();
 };
 $('login-request-access').onclick = $('open-access').onclick;
@@ -852,7 +826,7 @@ $('guest-search').oninput = renderGuestCatalog;
 $('guest-search-form').onsubmit = e => e.preventDefault();
 $('refresh-catalog').onclick = loadCatalog;
 $('reload-flats').onclick = loadFlats;
-$('show-admin').onclick = () => { adminMode = true; $('reader-passcode').value = ''; setMatches([]); $('msg').textContent = ''; render(); };
+$('show-admin').onclick = () => { adminMode = true; $('reader-passcode').value = ''; $('msg').textContent = ''; render(); };
 $('back-reader').onclick = () => { adminMode = false; $('admin-login').reset(); $('msg').textContent = ''; render(); loadFlats(); };
 $('admin-login').onsubmit = async e => {
   e.preventDefault();
