@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Our Book Library</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; background: #f6f4ee; color: #222; max-width: 560px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.5rem; }
+  input, select, textarea, button { font: inherit; padding: 10px; border-radius: 8px; border: 1px solid #bbb; }
+  input, select, textarea { width: 100%; min-width: 0; background: #fff; }
+  textarea { resize: vertical; }
+  label { font-size: .85rem; }
+  .details-field { display: grid; gap: 3px; }
+  .card .row > label { min-width: 0; }
+  button { background: #2f6f4e; color: #fff; border: 0; cursor: pointer; }
+  button.light { background: #e4e1d8; color: #222; }
+  button:disabled { opacity: .5; }
+  form { display: grid; gap: 8px; margin-bottom: 16px; }
+  .top, .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 10px; }
+  .card h3 { margin: 0 0 4px; font-size: 1.05rem; }
+  .card p { margin: 4px 0; color: #555; }
+  .card .free { color: #2f6f4e; font-weight: 600; }
+  .card .taken { color: #a34a12; font-weight: 600; }
+  .card label { flex: 1; font-size: .85rem; }
+  #add-panel { margin-bottom: 16px; }
+  #add-panel summary { cursor: pointer; margin-bottom: 8px; font-weight: 600; }
+  #msg { color: #b00020; min-height: 1.2em; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>📚 Our Book Library</h1>
+  <button id="logout" class="light" hidden>Log out</button>
+</div>
+<p>Demo only · Secret code: 1234 · Sample login: Ravi / B-202</p>
+<div id="msg" role="alert"></div>
+
+<form id="login" hidden>
+  <input id="name" placeholder="Your first name" maxlength="30" required>
+  <input id="flat" placeholder="Flat number (e.g. A-101)" maxlength="10" required>
+  <input id="passcode" type="password" placeholder="Secret code" required>
+  <button>Enter</button>
+</form>
+
+<main id="app" hidden>
+  <div class="top"><p id="hello"></p><button id="refresh" class="light">Refresh</button></div>
+  <details id="add-panel">
+    <summary>Add a book</summary>
+    <div id="add-container"></div>
+  </details>
+  <form><input id="search" type="search" placeholder="Search by book or friend"></form>
+  <div id="list"></div>
+</main>
+
+<script>
+// Browser-only test adapter for the actual Apps Script logic. No live data or password.
+const demoFetch = (() => {
+  const KEY = 'book-library-phase1-demo-data';
+  let memory = null, rows = [], held = false;
+  const localDay = (offset=0) => {
+    const d = new Date(); d.setDate(d.getDate()+offset);
+    d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); return d.toISOString().slice(0,10);
+  };
+  function seed() {
+    return [
+      ['id','title','ownerName','ownerFlat','borrowerName','borrowerFlat','from','to','author','genre','language','recommendedAge','description'],
+      ['demo-1','Matilda','Ravi','B-202','','','','','Roald Dahl','Fantasy & Magic','English','7–9','A clever girl discovers an extraordinary talent.'],
+      ['demo-2','The Jungle Book','Anaya','A-304','','','','','Rudyard Kipling','Adventure','English','7–9','Stories about Mowgli and the jungle.'],
+      ['demo-3','Charlotte’s Web','Myra','C-102','Anaya','A-304',localDay(-10),localDay(-2),'E. B. White','Adventure','English','7–9','A story about friendship.'],
+      ['demo-4','The Little Prince','Ravi','B-202','Myra','C-102',localDay(-1),localDay(4),'Antoine de Saint-Exupéry','Fantasy & Magic','English','10–12','']
+    ];
+  }
+  function load() { try { return JSON.parse(localStorage.getItem(KEY)) || memory || seed(); } catch (_) { return memory || seed(); } }
+  function persist() { memory=rows; try { localStorage.setItem(KEY,JSON.stringify(rows)); } catch (_) {} }
+  const sheet = {
+    getLastRow: ()=>rows.length, getLastColumn: ()=>Math.max(...rows.map(r=>r.length),0),
+    getMaxColumns:()=>26,getMaxRows:()=>100000,insertColumnsAfter(){},insertRowsAfter(){},
+    deleteRow(r){rows.splice(r-1,1);},
+    getRange(r,c,h,w) {
+      const range = {
+        getDisplayValues:()=>Array.from({length:h},(_,i)=>Array.from({length:w},(_,j)=>String(rows[r+i-1]?.[c+j-1]??''))),
+        isBlank:()=>range.getDisplayValues().flat().every(v=>v===''),
+        setNumberFormat:()=>range,
+        setValues(values){ for(let i=0;i<h;i++){rows[r+i-1]??=[];for(let j=0;j<w;j++)rows[r+i-1][c+j-1]=values[i][j];}return range; }
+      };return range;
+    }
+  };
+  const LockService = {getScriptLock:()=>({waitLock(){if(held)throw Error('Please retry');held=true;},releaseLock(){held=false;}})};
+  const PropertiesService = {getScriptProperties:()=>({getProperty:()=> '1234'})};
+  const SpreadsheetApp = {getActiveSpreadsheet:()=>({getSheetByName:()=>sheet,insertSheet:()=>sheet}),flush:persist};
+  const Utilities = {getUuid:()=>globalThis.crypto?.randomUUID?.() || 'demo-'+Date.now()+'-'+Math.random(),formatDate:()=>localDay()};
+  const Session = {getScriptTimeZone:()=> 'local'};
+  const ContentService = {MimeType:{JSON:'json'},createTextOutput:text=>({setMimeType:()=>text})};
+// Kids Book Library — Phase 1. Bound to the Google Sheet.
+// Set PASSCODE in Apps Script > Project Settings > Script properties.
+const HEADERS = ['id', 'title', 'ownerName', 'ownerFlat', 'borrowerName', 'borrowerFlat', 'from', 'to',
+  'author', 'genre', 'language', 'recommendedAge', 'description'];
+const ORIGINAL_HEADERS = HEADERS.slice(0, 8);
+const GENRES = ['Picture Books', 'Adventure', 'Fantasy & Magic', 'Mystery & Detective', 'Humour & Comics',
+  'Fairy Tales & Folktales', 'Science & Nature', 'General Knowledge', 'History & Biography', 'Activity & Educational', 'Other'];
+const LANGUAGES = ['English', 'Hindi', 'Gujarati', 'Marathi', 'Other'];
+const AGES = ['0–3', '4–6', '7–9', '10–12', '13+', 'All Ages'];
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  let locked = false, sheet = null;
+  try {
+    const req = JSON.parse(e.postData.contents);
+    const passcode = PropertiesService.getScriptProperties().getProperty('PASSCODE');
+    if (!passcode || req.passcode !== passcode) throw new Error('Wrong secret code');
+    const user = { name: clean(req.name, 30), flat: clean(req.flat, 10).toUpperCase().replace(/\s/g, '') };
+    if (!user.name || !user.flat) throw new Error('Enter your name and flat number');
+
+    lock.waitLock(20000);
+    locked = true;
+    sheet = getSheet();
+    if (req.action !== 'list') handle(sheet, req, user);
+    SpreadsheetApp.flush(); // commit writes before releasing the script-wide lock
+    return reply({ books: readBooks(sheet), today: today() });
+  } catch (err) {
+    const result = { error: err.message };
+    // Refresh stale cards after an authorized request fails, without leaking data on failed login.
+    if (locked && sheet) {
+      try { SpreadsheetApp.flush(); result.books = readBooks(sheet); result.today = today(); } catch (_) {}
+    }
+    return reply(result);
+  } finally {
+    if (locked) lock.releaseLock();
+  }
+}
+
+function details(req) {
+  const title = clean(req.title, 100), author = clean(req.author, 100);
+  const genre = clean(req.genre, 50), language = clean(req.language, 30);
+  const recommendedAge = clean(req.recommendedAge, 20), description = clean(req.description, 300);
+  if (!title) throw new Error('Enter the book name');
+  if (!GENRES.includes(genre)) throw new Error('Select a genre');
+  if (!LANGUAGES.includes(language)) throw new Error('Select a language');
+  if (recommendedAge && !AGES.includes(recommendedAge)) throw new Error('Select a valid recommended age');
+  return { title, author, genre, language, recommendedAge, description };
+}
+
+function handle(sheet, req, user) {
+  if (req.action === 'add') {
+    const book = Object.assign({
+      id: Utilities.getUuid(), ownerName: user.name, ownerFlat: user.flat,
+      borrowerName: '', borrowerFlat: '', from: '', to: ''
+    }, details(req));
+    writeRow(sheet, sheet.getLastRow() + 1, HEADERS.map(h => book[h]));
+    return;
+  }
+
+  const books = readBooks(sheet);
+  const book = books.find(b => b.id === req.id);
+  if (!book) throw new Error('That book is no longer listed');
+  const row = book._row;
+  const isOwner = same(user, book.ownerName, book.ownerFlat);
+  const isBorrower = same(user, book.borrowerName, book.borrowerFlat);
+  const blocked = isBlocked(book);
+
+  if (req.action === 'borrow') {
+    if (isOwner) throw new Error('This is your own book');
+    if (blocked) throw new Error('Someone has already borrowed this book');
+    if (!validDate(req.from) || !validDate(req.to) || req.from < today() || req.to < req.from) {
+      throw new Error('Please check the dates');
+    }
+    Object.assign(book, { borrowerName: user.name, borrowerFlat: user.flat, from: req.from, to: req.to });
+  } else if (req.action === 'return') {
+    if (!isOwner && !isBorrower) throw new Error('Only the owner or borrower can do this');
+    if (!blocked) throw new Error('This book is already available');
+    Object.assign(book, { borrowerName: '', borrowerFlat: '', from: '', to: '' });
+  } else if (req.action === 'remove') {
+    if (!isOwner) throw new Error('Only the owner can remove this book');
+    if (blocked) throw new Error('Get the book back before removing it');
+    sheet.deleteRow(row);
+    return;
+  } else if (req.action === 'edit') {
+    if (!isOwner) throw new Error('Only the owner can edit this book');
+    Object.assign(book, details(req)); // never accept owner, ID or borrowing changes from client
+  } else {
+    throw new Error('Unknown action');
+  }
+  writeRow(sheet, row, HEADERS.map(h => book[h]));
+}
+
+function today() {
+  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+}
+
+function validDate(d) {
+  if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const date = new Date(d + 'T00:00:00Z');
+  return !isNaN(date.getTime()) && date.toISOString().slice(0, 10) === d;
+}
+
+function isBlocked(book) {
+  // Fail closed even if a borrower/date cell was accidentally cleared in the Sheet.
+  return Boolean(book.borrowerName || book.borrowerFlat || book.from || book.to);
+}
+
+function getSheet() {
+  const file = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = file.getSheetByName('Books');
+  if (!sheet) sheet = file.insertSheet('Books');
+  if (sheet.getMaxColumns() < HEADERS.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), HEADERS.length - sheet.getMaxColumns());
+  }
+  if (!sheet.getLastRow()) {
+    writeRow(sheet, 1, HEADERS);
+    return sheet;
+  }
+  const width = Math.max(sheet.getLastColumn(), HEADERS.length);
+  const header = sheet.getRange(1, 1, 1, width).getDisplayValues()[0];
+  if (ORIGINAL_HEADERS.some((h, i) => header[i] !== h)) {
+    throw new Error('The Books sheet headers were changed. Restore the original column order before upgrading.');
+  }
+  // Only append missing headers into genuinely empty columns; never overwrite data.
+  for (let i = ORIGINAL_HEADERS.length; i < HEADERS.length; i++) {
+    if (header[i] === HEADERS[i]) continue;
+    if (header[i] || (sheet.getLastRow() > 1 &&
+        !sheet.getRange(2, i + 1, sheet.getLastRow() - 1, 1).isBlank())) {
+      throw new Error('Unexpected data in the Books sheet upgrade columns. Please back up and check the sheet.');
+    }
+  }
+  if (HEADERS.slice(8).some((h, i) => header[i + 8] !== h)) {
+    sheet.getRange(1, 9, 1, HEADERS.length - 8).setNumberFormat('@').setValues([HEADERS.slice(8)]);
+  }
+  return sheet;
+}
+
+function writeRow(sheet, row, values) {
+  if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+  sheet.getRange(row, 1, 1, HEADERS.length).setNumberFormat('@').setValues([values]);
+}
+
+function readBooks(sheet) {
+  const count = sheet.getLastRow() - 1;
+  if (count < 1) return [];
+  return sheet.getRange(2, 1, count, HEADERS.length).getDisplayValues()
+    .map((r, i) => {
+      const book = Object.fromEntries(HEADERS.map((h, j) => [h, r[j]]));
+      // Non-enumerable: backend can address true row even after blank rows, clients never see it.
+      Object.defineProperty(book, '_row', { value: i + 2 });
+      return book;
+    }).filter(book => book.id);
+}
+
+// Plain text and prevention of spreadsheet formula injection.
+function clean(value, max) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().replace(/^[=+\-@' ]+/, '').slice(0, max) : '';
+}
+function same(user, name, flat) {
+  return user.name.toLowerCase() === name.toLowerCase() && user.flat === flat.toUpperCase().replace(/\s/g, '');
+}
+function reply(data) {
+  return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
+}
+
+  return async (_url, options) => {
+    rows=load();
+    const result=JSON.parse(doPost({postData:{contents:options.body}}));
+    return {json:async()=>result};
+  };
+})();
+
+
+// Paste your Apps Script web app URL (ends with /exec) between the quotes
+const API_URL = 'local-demo';
+
+const $ = id => document.getElementById(id);
+let user = null, books = [], busy = false, serverToday = "";
+
+try { user = JSON.parse(localStorage.getItem('library-phase1-demo-user')); } catch (e) {}
+
+async function call(action, extra = {}) {
+  if (busy) return false;
+  busy = true;
+  document.querySelectorAll('button').forEach(b => b.disabled = true);
+  $('msg').textContent = 'Please wait…';
+  try {
+    const res = await demoFetch(API_URL, { method: 'POST', body: JSON.stringify({ ...user, ...extra, action }) });
+    const data = await res.json();
+    if (Array.isArray(data.books)) books = data.books;
+    if (data.today) serverToday = data.today;
+    if (data.error) throw new Error(data.error);
+    if (!Array.isArray(data.books)) throw new Error('Invalid library response');
+    $('msg').textContent = '';
+    return true;
+  } catch (err) {
+    $('msg').textContent = err instanceof TypeError || err instanceof SyntaxError
+      ? 'Could not reach the library. Please try again.' : err.message;
+    return false;
+  } finally {
+    busy = false;
+    document.querySelectorAll('button').forEach(b => b.disabled = false);
+    render();
+  }
+}
+
+// Builds elements with textContent, so book names can never run as code
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(text, onClick, className) {
+  const b = el('button', text, className);
+  b.type = 'button';
+  b.onclick = onClick;
+  return b;
+}
+
+function isoDate(daysAhead = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + daysAhead);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 10);
+}
+
+const nice = iso => /^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? new Date(iso + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'date not set';
+const today = () => serverToday || isoDate();
+const isMe = (name, flat) => (name || '').toLowerCase() === user.name.toLowerCase() && (flat || '').toUpperCase().replace(/\s/g, '') === user.flat;
+const isBlocked = b => Boolean(b.borrowerName || b.borrowerFlat || b.from || b.to);
+const GENRES = ['Picture Books', 'Adventure', 'Fantasy & Magic', 'Mystery & Detective', 'Humour & Comics', 'Fairy Tales & Folktales', 'Science & Nature', 'General Knowledge', 'History & Biography', 'Activity & Educational', 'Other'];
+const LANGUAGES = ['English', 'Hindi', 'Gujarati', 'Marathi', 'Other'];
+const AGES = ['0–3', '4–6', '7–9', '10–12', '13+', 'All Ages'];
+
+function detailsForm(book, onCancel) {
+  const form = el('form');
+  const fields = {};
+  function field(key, label, options, required, max) {
+    const wrapper = el('label', label + (required ? ' *' : ''), 'details-field');
+    const input = el(options ? 'select' : key === 'description' ? 'textarea' : 'input');
+    input.name = key;
+    if (options) {
+      const empty = el('option', required ? 'Select ' + label.toLowerCase() : 'Not specified');
+      empty.value = '';
+      input.append(empty);
+      options.forEach(value => { const opt = el('option', value); opt.value = value; input.append(opt); });
+    } else input.maxLength = max;
+    if (key === 'description') input.rows = 3;
+    input.required = required;
+    input.value = book?.[key] || '';
+    fields[key] = input;
+    wrapper.append(input);
+    form.append(wrapper);
+  }
+  field('title', 'Book title', null, true, 100);
+  field('author', 'Author', null, false, 100);
+  field('genre', 'Genre', GENRES, true);
+  field('language', 'Language', LANGUAGES, true);
+  field('recommendedAge', 'Recommended age', AGES, false);
+  field('description', 'Book description', null, false, 300);
+  const actions = el('div', '', 'row');
+  const save = el('button', book ? 'Save changes' : 'Add book');
+  actions.append(save);
+  if (onCancel) actions.append(button('Cancel', onCancel, 'light'));
+  form.append(actions);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.value]));
+    if (book) data.id = book.id;
+    if (await call(book ? 'edit' : 'add', data) && !book) {
+      form.reset();
+      $('add-panel').open = false;
+    }
+  };
+  return form;
+}
+
+
+function card(book) {
+  const box = el('div', '', 'card');
+  const mine = isMe(book.ownerName, book.ownerFlat);
+  box.append(el('h3', book.title));
+  if (book.author) box.append(el('p', 'Author: ' + book.author));
+  const meta = [book.genre, book.language, book.recommendedAge ? 'Age ' + book.recommendedAge : ''].filter(Boolean);
+  if (meta.length) box.append(el('p', meta.join(' · ')));
+  if (book.description) box.append(el('p', book.description));
+  box.append(el('p', mine ? `Your book (${book.ownerName} · ${book.ownerFlat})` : `Owner: ${book.ownerName} (${book.ownerFlat})`));
+  if (mine) {
+    const edit = button('Edit details', () => { edit.hidden = true; editForm.hidden = false; }, 'light');
+    const editForm = detailsForm(book, () => { editForm.hidden = true; edit.hidden = false; });
+    editForm.hidden = true;
+    box.append(edit, editForm);
+  }
+
+  if (isBlocked(book)) {
+    const who = isMe(book.borrowerName, book.borrowerFlat) ? 'you' : (book.borrowerName || 'Unknown borrower') + (book.borrowerFlat ? ` (${book.borrowerFlat})` : '');
+    box.append(
+      el('p', `Blocked from ${nice(book.from)} to ${nice(book.to)}`, 'taken'),
+      el('p', `Borrowed by ${who}${book.to && book.to < today() ? ' · Overdue' : ''}`));
+    if (mine || isMe(book.borrowerName, book.borrowerFlat)) {
+      box.append(button('Mark as returned', () => call('return', { id: book.id })));
+    }
+    return box;
+  }
+
+  box.append(el('p', 'Available', 'free'));
+  if (mine) {
+    box.append(button('Remove', () => confirm(`Remove "${book.title}"?`) && call('remove', { id: book.id }), 'light'));
+  } else {
+    const open = button('Borrow', () => { form.hidden = false; open.hidden = true; });
+    const form = el('form');
+    form.hidden = true;
+    const from = el('input'), to = el('input');
+    from.type = to.type = 'date';
+    from.required = to.required = true;
+    from.value = from.min = to.min = today();
+    to.value = '';
+    from.onchange = () => { to.min = from.value; if (to.value && to.value < from.value) to.value = ''; };
+    const dates = el('div', '', 'row'), a = el('label', 'From'), b = el('label', 'To');
+    a.append(from); b.append(to); dates.append(a, b);
+    form.append(dates, el('button', 'Confirm'));
+    form.onsubmit = e => { e.preventDefault(); call('borrow', { id: book.id, from: from.value, to: to.value }); };
+    box.append(open, form);
+  }
+  return box;
+}
+
+function render() {
+  $('login').hidden = !!user;
+  $('app').hidden = $('logout').hidden = !user;
+  if (!user) return;
+  $('hello').textContent = `Hi ${user.name} from ${user.flat}!`;
+  const q = $('search').value.toLowerCase();
+  const shown = books
+    .filter(b => `${b.title} ${b.ownerName} ${b.ownerFlat}`.toLowerCase().includes(q))
+    .sort((x, y) => x.title.localeCompare(y.title));
+  $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', 'No books to show yet.')]));
+  if (busy) document.querySelectorAll('button').forEach(b => b.disabled = true);
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  user = {
+    name: $('name').value.replace(/\s+/g, ' ').trim().replace(/^[=+\-@' ]+/, ''),
+    flat: $('flat').value.trim().replace(/^[=+\-@' ]+/, '').replace(/\s/g, '').toUpperCase(),
+    passcode: $('passcode').value
+  };
+  if (await call('list')) {
+    try { localStorage.setItem('library-phase1-demo-user', JSON.stringify(user)); } catch (err) {}
+  } else {
+    user = null;
+    render();
+  }
+};
+
+$('add-container').append(detailsForm(null));
+$('refresh').onclick = () => call('list');
+$('search').oninput = render;
+$('search').form.onsubmit = e => e.preventDefault();
+$('logout').onclick = () => {
+  try { localStorage.removeItem('library-phase1-demo-user'); } catch (e) {}
+  user = null; books = []; serverToday = ''; $('login').reset(); $('add-container').querySelector('form').reset(); $('add-panel').open = false; $('search').value = ''; $('msg').textContent = ''; render();
+};
+
+render();
+if (user) call('list').then(ok => { if (!ok) { user = null; books = []; try { localStorage.removeItem('library-phase1-demo-user'); } catch (_) {} render(); } });
+</script>
+</body>
+</html>
