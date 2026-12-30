@@ -18,18 +18,23 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out production
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          path: production-source
-          persist-credentials: false
-      - name: Check out staging
-        uses: actions/checkout@v4
-        with:
-          ref: staging
-          path: staging-source
-          persist-credentials: false
+      # The repository uses SHA-256 Git objects; fetch the three text files
+      # through the Contents API instead of cloning into a SHA-1 Git repo.
+      - name: Fetch source files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p production-source staging-source/scripts
+          fetch_file() {
+            curl --fail --silent --show-error --location --retry 3 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github.raw+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$1?ref=$2" \
+              --output "$3"
+          }
+          fetch_file index.html main production-source/index.html
+          fetch_file index.html staging staging-source/index.html
+          fetch_file scripts/build_pages.py staging staging-source/scripts/build_pages.py
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Build both environments
