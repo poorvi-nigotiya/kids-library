@@ -315,6 +315,19 @@ body.guest-view .hero { padding-top:12px; }
   .guest-cta-buttons button { flex:1; min-width:0; padding-inline:8px; }
   body.guest-cta-visible { padding-bottom:calc(118px + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* Search-first catalogue: compact availability filters and refresh. */
+#guest-search-form, #reader-search-form { margin-top:0; gap:8px; }
+#guest-catalog, #app { padding-top:16px; }
+.catalogue-toolbar { display:flex; align-items:center; gap:8px; }
+.status-filters { display:flex; flex:1; min-width:0; gap:6px; align-items:stretch; }
+.status-filters button { flex:1; min-width:0; padding:8px 9px; background:var(--white); border:2px solid var(--line); color:var(--dark); font-size:.9rem; }
+.status-filters button[aria-pressed="true"] { background:var(--dark); border-color:var(--dark); color:var(--white); }
+.status-filters button:not([aria-pressed="true"]):not(:disabled):hover { background:#E8F3E2; }
+.status-filters button[aria-pressed="true"]:not(:disabled):hover { background:#194D2E; }
+.refresh-icon { flex:0 0 44px; width:44px; height:44px; padding:0; border-radius:12px; font-size:1.5rem; line-height:1; }
+@media (min-width:601px) { .status-filters { flex:0 1 340px; } }
+@media (max-width:380px) { .catalogue-toolbar { gap:5px; } .status-filters { gap:4px; } .status-filters button { padding-inline:4px; font-size:.82rem; } }
 </style>
 </head>
 <body>
@@ -387,8 +400,17 @@ body.guest-view .hero { padding-top:12px; }
   </form>
 </section>
 <section id="guest-catalog" hidden>
-  <div class="top"><h2>Explore books</h2><button id="refresh-catalog" class="light" type="button">Refresh</button></div>
-  <form id="guest-search-form"><input id="guest-search" type="search" placeholder="Search by title, author or genre" aria-label="Search books"></form>
+  <form id="guest-search-form">
+    <input id="guest-search" type="search" placeholder="Search by title, author or genre" aria-label="Search books">
+    <div class="catalogue-toolbar">
+      <div class="status-filters" role="group" aria-label="Filter by availability">
+        <button type="button" id="guest-status-all" aria-pressed="true">All</button>
+        <button type="button" id="guest-status-available" aria-pressed="false">Available</button>
+        <button type="button" id="guest-status-borrowed" aria-pressed="false">Borrowed</button>
+      </div>
+      <button id="refresh-catalog" class="light refresh-icon" type="button" aria-label="Refresh books" title="Refresh books" >↻</button>
+    </div>
+  </form>
   <div id="guest-list"></div>
 </section>
 <section id="admin-panel" hidden>
@@ -413,13 +435,22 @@ body.guest-view .hero { padding-top:12px; }
 </section>
 
 <main id="app" hidden>
-  <div id="book-list-heading" class="top"><h2 id="book-list-title">Book list</h2><button id="refresh" class="light">Refresh</button></div>
   <details id="add-panel">
     <summary>Add a book</summary>
     <h2>➕ Add a book</h2>
     <div id="add-container"></div>
   </details>
-  <form id="reader-search-form"><input id="search" type="search" placeholder="Search by book or friend"></form>
+  <form id="reader-search-form">
+    <input id="search" type="search" placeholder="Search by book or friend" aria-label="Search books">
+    <div class="catalogue-toolbar">
+      <div class="status-filters" role="group" aria-label="Filter by availability">
+        <button type="button" id="reader-status-all" aria-pressed="true">All</button>
+        <button type="button" id="reader-status-available" aria-pressed="false">Available</button>
+        <button type="button" id="reader-status-borrowed" aria-pressed="false">Borrowed</button>
+      </div>
+      <button id="refresh" class="light refresh-icon" type="button" aria-label="Refresh books" title="Refresh books" >↻</button>
+    </div>
+  </form>
   <div id="list"></div>
 </main>
 <footer class="site-footer">
@@ -1091,6 +1122,14 @@ let user = null, books = [], readers = [], accounts = [], busy = false, serverTo
 let adminMode = false, changing = false, flats = [];
 let guestMode = "", catalog = [], catalogLoaded = false;
 let readerView = 'books';
+let guestStatus = 'all', readerStatus = 'all';
+const statusOptions = ['all', 'available', 'borrowed'];
+function matchesStatus(status, available) {
+  return status === 'all' || (status === 'available' ? available : !available);
+}
+function updateStatusButtons(prefix, current) {
+  statusOptions.forEach(status => $('' + prefix + '-status-' + status).setAttribute('aria-pressed', String(status === current)));
+}
 try {
   const previous = JSON.parse(localStorage.getItem(STORAGE_KEY));
   if (previous?.token && previous.role === 'reader') user = { token: previous.token, role: 'reader', name: previous.name, flat: previous.flat, accountId: previous.accountId, defaultPasscode: !!previous.defaultPasscode, mustChange: !!previous.mustChange };
@@ -1114,6 +1153,7 @@ function resetSession() {
   $('change-form').reset();
   $('admin-add').reset();
   $('search').value = '';
+  readerStatus = 'all';
   $('add-container').querySelector('form')?.reset();
   $('add-panel').open = false;
 }
@@ -1400,14 +1440,15 @@ function bookSearchText(book) {
 function renderGuestCatalog() {
   if ($('guest-catalog').hidden) return;
   const q = $('guest-search').value.trim().toLowerCase();
-  const shown = catalog.filter(book => bookSearchText(book).includes(q))
+  updateStatusButtons('guest', guestStatus);
+  const shown = catalog.filter(book => matchesStatus(guestStatus, Boolean(book.available)) && bookSearchText(book).includes(q))
     .sort((a, b) => a.title.localeCompare(b.title));
   const list = $('guest-list');
   if (!catalogLoaded) {
     list.replaceChildren(el('p', busy ? 'Loading books…' : 'Unable to load books. Tap Refresh to try again.'));
     return;
   }
-  list.replaceChildren(...(shown.length ? shown.map(guestCard) : [el('p', q ? 'No matching books.' : 'No books to show yet.')]));
+  list.replaceChildren(...(shown.length ? shown.map(guestCard) : [el('p', q || guestStatus !== 'all' ? 'No matching books.' : 'No books to show yet.')]));
 }
 function renderAdmin() {
   const list = $('admin-list');
@@ -1471,16 +1512,15 @@ function render() {
   if (admin) renderAdmin();
   if (reader && !$('app').hidden) {
     const adding = readerView === 'add';
-    $('book-list-heading').hidden = adding;
     $('reader-search-form').hidden = adding;
     $('list').hidden = adding;
     $('add-panel').hidden = !adding;
     $('add-panel').open = adding;
-    $('book-list-title').textContent = readerView === 'mine' ? 'My books' : 'Book list';
+    updateStatusButtons('reader', readerStatus);
     const q = $('search').value.toLowerCase();
-    const shown = books.filter(b => (readerView !== 'mine' || isMe(b.ownerName, b.ownerFlat)) && (bookSearchText(b) + ' ' + b.ownerName + ' ' + b.ownerFlat).toLowerCase().includes(q))
+    const shown = books.filter(b => matchesStatus(readerStatus, !isBlocked(b)) && (readerView !== 'mine' || isMe(b.ownerName, b.ownerFlat)) && (bookSearchText(b) + ' ' + b.ownerName + ' ' + b.ownerFlat).toLowerCase().includes(q))
       .sort((x, y) => x.title.localeCompare(y.title));
-    $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', readerView === 'mine' ? 'No matching books of your own yet.' : 'No books to show yet.')]));
+    $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', readerView === 'mine' ? 'No matching books of your own yet.' : q || readerStatus !== 'all' ? 'No matching books.' : 'No books to show yet.')]));
   }
   renderGuestCatalog();
   if (busy) document.querySelectorAll('button').forEach(b => b.disabled = true);
@@ -1512,6 +1552,7 @@ $('reader-login').onsubmit = async e => {
   const data = await request('readerLogin', { flat, passcode, accountId: lookup.matches[0].accountId });
   if (!data?.session || data.session.role !== 'reader') return;
   $('search').value = $('guest-search').value;
+  readerStatus = guestStatus;
   saveSession(data.session);
   readerView = 'books';
   $('reader-login').reset();
@@ -1541,6 +1582,10 @@ $('access-form').onsubmit = async e => {
   $('msg').classList.add('success');
   render();
 };
+statusOptions.forEach(status => {
+  $('guest-status-' + status).onclick = () => { guestStatus = status; renderGuestCatalog(); };
+  $('reader-status-' + status).onclick = () => { readerStatus = status; render(); };
+});
 $('guest-search').oninput = renderGuestCatalog;
 $('guest-search-form').onsubmit = e => e.preventDefault();
 $('refresh-catalog').onclick = loadCatalog;
