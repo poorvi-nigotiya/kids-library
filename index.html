@@ -290,18 +290,41 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
 #hello:empty { display:none; }
 #header-request-access { min-height:44px; padding:0; background:none; border:0; color:var(--dark); text-decoration:underline; font-size:.9rem; font-weight:400; }
 #header-request-access:not(:disabled):hover { background:none; box-shadow:none; color:#123D27; }
+
+/* Catalogue-first guest layout: a fixed, mobile-safe invitation bar. */
+#guest-cta {
+  position:fixed; left:0; right:0; bottom:0; z-index:30;
+  background:var(--dark); color:var(--white);
+  padding:12px 0 calc(12px + env(safe-area-inset-bottom, 0px));
+  box-shadow:0 -3px 16px #153D2329;
+}
+.guest-cta-inner { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.guest-cta-copy { margin:0; font-weight:500; font-size:1rem; }
+.guest-cta-buttons { display:flex; gap:8px; align-items:center; flex-shrink:0; }
+.guest-cta-buttons button { min-height:44px; min-width:120px; }
+#join-library { background:transparent; color:var(--white); border:2px solid #fff; }
+#join-library:not(:disabled):hover { background:#194D2E; }
+body.guest-cta-visible { padding-bottom:calc(78px + env(safe-area-inset-bottom, 0px)); }
+#guest-list .card .free, #guest-list .card .taken { margin-bottom:0; }
+body.guest-view .hero { padding-top:12px; }
+@media (max-width:600px) {
+  #guest-cta { padding-top:10px; }
+  .guest-cta-inner { flex-direction:column; align-items:stretch; gap:8px; }
+  .guest-cta-copy { text-align:center; font-size:.93rem; line-height:1.35; }
+  .guest-cta-buttons { width:100%; }
+  .guest-cta-buttons button { flex:1; min-width:0; padding-inline:8px; }
+  body.guest-cta-visible { padding-bottom:calc(118px + env(safe-area-inset-bottom, 0px)); }
+}
 </style>
 </head>
 <body>
 <header class="site-header">
-  <div class="wrap header-actions">
+  <div class="wrap header-actions" id="header-actions" hidden>
     <div class="greeting-controls">
-      <button id="header-request-access" type="button">Request access</button>
       <strong id="hello"></strong>
       <button id="change-code" type="button" hidden>Change passcode</button>
     </div>
     <div class="auth-controls">
-      <button id="open-login" type="button">Login</button>
       <button id="logout" type="button" hidden>Logout</button>
     </div>
   </div>
@@ -316,7 +339,7 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
     <div class="hero-copy"><h1>Heritage Kids Library</h1><p>Climb in. Pick a book. Share the fun!</p></div>
   </div>
 </header>
-<nav class="site-nav" aria-label="Library navigation">
+<nav id="site-nav" class="site-nav" aria-label="Library navigation">
   <div class="wrap">
     <button id="nav-books" type="button" class="active">📚 Book list</button>
     <div id="reader-navigation" hidden>
@@ -364,7 +387,6 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
 </section>
 <section id="guest-catalog" hidden>
   <div class="top"><h2>Explore books</h2><button id="refresh-catalog" class="light" type="button">Refresh</button></div>
-  <p>Log in to borrow books.</p>
   <form id="guest-search-form"><input id="guest-search" type="search" placeholder="Search by title, author or genre" aria-label="Search books"></form>
   <div id="guest-list"></div>
 </section>
@@ -402,6 +424,15 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
 <footer class="site-footer">
   <p><b>Created by:</b> Poorvi Nigotiya</p>
 </footer>
+<aside id="guest-cta" hidden aria-label="Join Heritage Kids Library">
+  <div class="wrap guest-cta-inner">
+    <p class="guest-cta-copy">Found a book you love? Log in to borrow.</p>
+    <div class="guest-cta-buttons">
+      <button id="open-login" type="button">Login</button>
+      <button id="join-library" type="button">Join the Library</button>
+    </div>
+  </div>
+</aside>
 
 <script>
 // Injected from GitHub Actions secrets when building the Pages site.
@@ -713,11 +744,6 @@ function guestCard(book) {
   if (meta.length) box.append(el('p', meta.join(' · ')));
   if (book.description) box.append(el('p', book.description));
   box.append(el('p', book.available ? 'Available' : 'Borrowed', book.available ? 'free' : 'taken'));
-  const borrow = el('button', 'Borrow');
-  borrow.type = 'button';
-  borrow.disabled = true;
-  borrow.title = 'Log in to borrow';
-  box.append(borrow);
   return box;
 }
 function bookSearchText(book) {
@@ -768,8 +794,12 @@ function render() {
   const reader = user?.role === 'reader';
   const readerReady = reader && !changing && !user?.mustChange;
   $('hello').textContent = signedIn ? 'Hi ' + (user.name || 'Admin') : '';
-  $('open-login').hidden = signedIn;
-  $('header-request-access').hidden = signedIn;
+  const showGuestBar = !signedIn && !guestMode;
+  $('guest-cta').hidden = !showGuestBar;
+  $('header-actions').hidden = !signedIn;
+  $('site-nav').hidden = showGuestBar;
+  document.body.classList.toggle('guest-cta-visible', showGuestBar);
+  document.body.classList.toggle('guest-view', !signedIn);
   $('change-code').hidden = !reader || Boolean(changing || user?.mustChange);
   $('reader-navigation').hidden = !readerReady;
   $('nav-books').hidden = admin || (reader && !readerReady);
@@ -844,14 +874,16 @@ $('reader-login').onsubmit = async e => {
 };
 $('open-login').onclick = () => {
   guestMode = 'login'; adminMode = false; $('msg').textContent = ''; render();
+  window.scrollTo(0, 0);
   loadFlats();
 };
 $('login-request-access').onclick = () => {
   guestMode = 'access'; adminMode = false;
   $('reader-passcode').value = ''; $('admin-login').reset();
   $('msg').textContent = ''; render();
+  window.scrollTo(0, 0);
 };
-$('header-request-access').onclick = $('login-request-access').onclick;
+$('join-library').onclick = $('login-request-access').onclick;
 $('cancel-access').onclick = () => { guestMode = ''; $('access-form').reset(); render(); };
 $('access-form').onsubmit = async e => {
   e.preventDefault();
