@@ -29,6 +29,11 @@
   #add-panel { margin-bottom: 16px; }
   #add-panel summary { cursor: pointer; margin-bottom: 8px; font-weight: 600; }
   #msg { color: #b00020; min-height: 1.2em; }
+  #msg.success { color: #2f6f4e; }
+  #guest-actions { margin-bottom: 12px; }
+  #guest-actions button { flex: 1; }
+  #guest-catalog h2 { font-size: 1.2rem; }
+  #guest-catalog .card button:disabled { color: #555; background: #e4e1d8; opacity: 1; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -39,6 +44,10 @@
 </div>
 <div id="msg" role="alert"></div>
 
+<div id="guest-actions" class="row" hidden>
+  <button id="open-login" type="button">Log in</button>
+  <button id="open-access" class="light" type="button">Request access</button>
+</div>
 <section id="login" hidden>
   <form id="reader-login">
     <label class="details-field">Flat number
@@ -60,6 +69,21 @@
     </label>
     <div class="row"><button>Admin login</button><button type="button" id="back-reader" class="light">Back</button></div>
   </form>
+</section>
+<section id="access-panel" hidden>
+  <h2>Request access</h2>
+  <form id="access-form">
+    <label class="details-field">Your name<input id="access-name" maxlength="30" required></label>
+    <label class="details-field">Flat number<input id="access-flat" maxlength="10" required></label>
+    <button>Send access request</button>
+    <button type="button" id="cancel-access" class="light">Cancel</button>
+  </form>
+</section>
+<section id="guest-catalog" hidden>
+  <div class="top"><h2>Explore books</h2><button id="refresh-catalog" class="light" type="button">Refresh</button></div>
+  <p>Log in to borrow books.</p>
+  <form id="guest-search-form"><input id="guest-search" type="search" placeholder="Search by title, author or genre" aria-label="Search books"></form>
+  <div id="guest-list"></div>
 </section>
 <section id="admin-panel" hidden>
   <h2>Manage readers</h2>
@@ -102,6 +126,7 @@ const $ = id => document.getElementById(id);
 const STORAGE_KEY = 'library-user';
 let user = null, books = [], readers = [], accounts = [], busy = false, serverToday = "";
 let adminMode = false, changing = false, loginMatches = [], flats = [];
+let guestMode = "", catalog = [], catalogLoaded = false;
 try {
   const previous = JSON.parse(localStorage.getItem(STORAGE_KEY));
   if (previous?.token && previous.role === 'reader') user = { token: previous.token, role: 'reader', name: previous.name, flat: previous.flat, accountId: previous.accountId, defaultPasscode: !!previous.defaultPasscode, mustChange: !!previous.mustChange };
@@ -118,7 +143,8 @@ function saveSession(session) {
 function resetSession() {
   try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
   user = null; books = []; readers = []; accounts = []; loginMatches = []; serverToday = '';
-  adminMode = false; changing = false;
+  adminMode = false; changing = false; guestMode = '';
+  $('access-form').reset();
   $('reader-login').reset();
   $('admin-login').reset();
   $('change-form').reset();
@@ -129,6 +155,7 @@ function resetSession() {
   $('add-panel').open = false;
 }
 function updateData(data) {
+  if (Array.isArray(data.catalog)) { catalog = data.catalog; catalogLoaded = true; }
   if (Array.isArray(data.books)) books = data.books;
   if (Array.isArray(data.readers)) readers = data.readers;
   if (Array.isArray(data.accounts)) accounts = data.accounts;
@@ -137,12 +164,15 @@ function updateData(data) {
 async function request(action, extra = {}) {
   if (busy) return null;
   busy = true;
+  let sessionExpired = false;
   document.querySelectorAll('button').forEach(b => b.disabled = true);
+  $('msg').classList.remove('success');
   $('msg').textContent = 'Please wait…';
+  renderGuestCatalog();
   try {
     const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ ...extra, token: user?.token, action }) });
     const data = await res.json();
-    if (data.authRequired) resetSession();
+    if (data.authRequired && user) { resetSession(); sessionExpired = true; }
     if (data.mustChange && user) { user.mustChange = true; changing = true; }
     updateData(data);
     if (data.error) throw new Error(data.error);
@@ -156,6 +186,11 @@ async function request(action, extra = {}) {
     busy = false;
     document.querySelectorAll('button').forEach(b => b.disabled = false);
     render();
+    if (sessionExpired) {
+      const message = $('msg').textContent;
+      await loadCatalog();
+      $('msg').textContent = message;
+    }
   }
 }
 async function call(action, extra = {}) {
@@ -175,6 +210,10 @@ function setMatches(matches) {
   });
   if (matches.length === 1) select.value = matches[0].accountId;
   render();
+}
+async function loadCatalog() {
+  const data = await request('catalog');
+  if (data && !Array.isArray(data.catalog)) $('msg').textContent = 'Please update the library backend to the latest version.';
 }
 async function loadFlats() {
   const data = await request('readerDirectory');
@@ -373,6 +412,37 @@ function card(book) {
   return box;
 }
 
+function guestCard(book) {
+  const box = el('div', '', 'card');
+  box.append(el('h3', book.title));
+  if (book.author) box.append(el('p', 'Author: ' + book.author));
+  const meta = [book.genre, book.language, book.recommendedAge ? 'Age ' + book.recommendedAge : ''].filter(Boolean);
+  if (meta.length) box.append(el('p', meta.join(' · ')));
+  if (book.description) box.append(el('p', book.description));
+  box.append(el('p', book.available ? 'Available' : 'Borrowed', book.available ? 'free' : 'taken'));
+  const borrow = el('button', 'Borrow');
+  borrow.type = 'button';
+  borrow.disabled = true;
+  borrow.title = 'Log in to borrow';
+  box.append(borrow);
+  return box;
+}
+function bookSearchText(book) {
+  return [book.title, book.author, book.genre, book.language, book.recommendedAge, book.description]
+    .filter(Boolean).join(' ').toLowerCase();
+}
+function renderGuestCatalog() {
+  if ($('guest-catalog').hidden) return;
+  const q = $('guest-search').value.trim().toLowerCase();
+  const shown = catalog.filter(book => bookSearchText(book).includes(q))
+    .sort((a, b) => a.title.localeCompare(b.title));
+  const list = $('guest-list');
+  if (!catalogLoaded) {
+    list.replaceChildren(el('p', busy ? 'Loading books…' : 'Unable to load books. Tap Refresh to try again.'));
+    return;
+  }
+  list.replaceChildren(...(shown.length ? shown.map(guestCard) : [el('p', q ? 'No matching books.' : 'No books to show yet.')]));
+}
 function renderAdmin() {
   const list = $('admin-list');
   list.replaceChildren();
@@ -391,6 +461,9 @@ function renderAdmin() {
       }, 'light'));
     } else {
       row.append(button('Approve', () => call('adminApprove', { accountId: account.accountId })));
+      if (account.status === 'Pending') row.append(button('Reject request', () => {
+        if (confirm('Reject this access request?')) call('adminDisable', { accountId: account.accountId });
+      }, 'light'));
     }
     box.append(row);
     list.append(box);
@@ -400,7 +473,10 @@ function render() {
   const signedIn = Boolean(user);
   const admin = user?.role === 'admin';
   const reader = user?.role === 'reader';
-  $('login').hidden = signedIn;
+  $('guest-actions').hidden = signedIn;
+  $('guest-catalog').hidden = signedIn;
+  $('login').hidden = signedIn || guestMode !== 'login';
+  $('access-panel').hidden = signedIn || guestMode !== 'access';
   $('logout').hidden = !signedIn;
   $('reader-login').hidden = adminMode;
   $('show-admin').hidden = adminMode;
@@ -418,10 +494,11 @@ function render() {
     $('hello').textContent = 'Hi ' + user.name + ' from ' + user.flat + '!';
     $('initial-warning').hidden = !user.defaultPasscode;
     const q = $('search').value.toLowerCase();
-    const shown = books.filter(b => [b.title, b.ownerName, b.ownerFlat].join(' ').toLowerCase().includes(q))
+    const shown = books.filter(b => (bookSearchText(b) + ' ' + b.ownerName + ' ' + b.ownerFlat).toLowerCase().includes(q))
       .sort((x, y) => x.title.localeCompare(y.title));
     $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', 'No books to show yet.')]));
   }
+  renderGuestCatalog();
   if (busy) document.querySelectorAll('button').forEach(b => b.disabled = true);
 }
 
@@ -439,6 +516,7 @@ $('reader-login').onsubmit = async e => {
   if (!accountId) return;
   const data = await request('readerLogin', { flat, passcode, accountId });
   if (!data?.session || data.session.role !== 'reader') return;
+  $('search').value = $('guest-search').value;
   saveSession(data.session);
   $('reader-login').reset();
   setMatches([]);
@@ -448,6 +526,28 @@ $('reader-login').onsubmit = async e => {
 };
 $('login-flat').onchange = () => setMatches([]);
 $('reader-passcode').oninput = () => { if (loginMatches.length) setMatches([]); };
+$('open-login').onclick = () => {
+  guestMode = 'login'; adminMode = false; $('msg').textContent = ''; render();
+  loadFlats();
+};
+$('open-access').onclick = () => {
+  guestMode = 'access'; adminMode = false;
+  $('reader-passcode').value = ''; $('admin-login').reset(); setMatches([]);
+  $('msg').textContent = ''; render();
+};
+$('cancel-access').onclick = () => { guestMode = ''; $('access-form').reset(); render(); };
+$('access-form').onsubmit = async e => {
+  e.preventDefault();
+  const data = await request('requestAccess', { ownerName: $('access-name').value, ownerFlat: $('access-flat').value });
+  if (!data?.ok) return;
+  $('access-form').reset(); guestMode = '';
+  $('msg').textContent = data.message;
+  $('msg').classList.add('success');
+  render();
+};
+$('guest-search').oninput = renderGuestCatalog;
+$('guest-search-form').onsubmit = e => e.preventDefault();
+$('refresh-catalog').onclick = loadCatalog;
 $('reload-flats').onclick = loadFlats;
 $('show-admin').onclick = () => { adminMode = true; $('reader-passcode').value = ''; setMatches([]); $('msg').textContent = ''; render(); };
 $('back-reader').onclick = () => { adminMode = false; $('admin-login').reset(); $('msg').textContent = ''; render(); loadFlats(); };
@@ -488,14 +588,12 @@ $('logout').onclick = async () => {
   resetSession();
   $('msg').textContent = '';
   render();
-  await loadFlats();
+  await loadCatalog();
 };
 
 render();
-if (user) call('list').then(ok => {
-  if (!ok && !user) loadFlats();
-});
-else loadFlats();
+if (user) call('list');
+else loadCatalog();
 </script>
 </body>
 </html>

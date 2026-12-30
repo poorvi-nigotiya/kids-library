@@ -18,6 +18,16 @@ function doPost(e) {
     lock.waitLock(20000);
     locked = true;
 
+    if (req.action === 'catalog') {
+      const catalog = publicCatalog();
+      SpreadsheetApp.flush();
+      return reply({ catalog });
+    }
+    if (req.action === 'requestAccess') {
+      requestReaderAccess(req);
+      SpreadsheetApp.flush();
+      return reply({ ok: true, message: 'Request received. You can browse books while the admin reviews access.' });
+    }
     if (req.action === 'adminLogin') {
       checkThrottle('admin');
       if (!sameSecret(adminSecret(), req.passcode)) failedLogin('admin');
@@ -104,6 +114,32 @@ function doPost(e) {
   } finally {
     if (locked) lock.releaseLock();
   }
+}
+
+// Explicit allowlist: the public catalogue never serializes a full book row.
+function publicCatalog() {
+  return readBooks(getSheet()).map(book => ({
+    title: book.title, author: book.author, genre: book.genre, language: book.language,
+    recommendedAge: book.recommendedAge, description: book.description,
+    available: !isBlocked(book)
+  }));
+}
+function requestReaderAccess(req) {
+  const identity = readerIdentity(req.ownerName, req.ownerFlat);
+  if (!identity.name || !identity.flat) throw new Error('Enter your name and flat number');
+  // Preserve existing accounts (including disabled ones) and do not reveal their status.
+  const sheet = getReadersSheet();
+  const accounts = readAccounts(sheet);
+  if (accounts.some(account => readerKey(account) === readerKey(identity))) return;
+  // Best-effort throttling for public requests; pending records can never sign in.
+  const store = cache(), globalKey = 'access-requests-total', flatKey = 'access-requests-' + identity.flat;
+  const total = Number(store.get(globalKey) || 0), perFlat = Number(store.get(flatKey) || 0);
+  if (total >= 30 || perFlat >= 4) throw new Error('Too many new access requests. Please try again in a few minutes.');
+  const account = Object.assign(identity, { accountId: Utilities.getUuid(), status: 'Pending' });
+  saveAccount(sheet, account);
+  SpreadsheetApp.flush();
+  store.put(globalKey, String(total + 1), 600);
+  store.put(flatKey, String(perFlat + 1), 600);
 }
 
 function details(req) {
