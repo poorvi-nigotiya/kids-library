@@ -1,7 +1,9 @@
 // Kids Book Library — Phase 1. Bound to the Google Sheet.
 // Set PASSCODE in Apps Script > Project Settings > Script properties.
 const HEADERS = ['id', 'title', 'ownerName', 'ownerFlat', 'borrowerName', 'borrowerFlat', 'from', 'to',
-  'author', 'genre', 'language', 'recommendedAge', 'description'];
+  'author', 'genre', 'language', 'recommendedAge', 'description', 'loanId'];
+const HISTORY_HEADERS = ['loanId', 'bookId', 'title', 'author', 'genre', 'language', 'ownerName', 'ownerFlat',
+  'borrowerName', 'borrowerFlat', 'borrowedFrom', 'returnedOn', 'returnMonth', 'daysBorrowed', 'status'];
 const ORIGINAL_HEADERS = HEADERS.slice(0, 8);
 const GENRES = ['Picture Books', 'Adventure', 'Fantasy & Magic', 'Mystery & Detective', 'Humour & Comics',
   'Fairy Tales & Folktales', 'Science & Nature', 'General Knowledge', 'History & Biography', 'Activity & Educational', 'Other'];
@@ -21,8 +23,9 @@ function doPost(e) {
     lock.waitLock(20000);
     locked = true;
     sheet = getSheet();
+    const history = getBorrowHistorySheet();
     readers = syncReaders(getReadersSheet(), readBooks(sheet), user);
-    if (req.action !== 'list') handle(sheet, req, user, readers);
+    if (req.action !== 'list') handle(sheet, req, user, readers, history);
     SpreadsheetApp.flush(); // commit writes before releasing the script-wide lock
     return reply({ books: readBooks(sheet), readers, today: today() });
   } catch (err) {
@@ -48,11 +51,11 @@ function details(req) {
   return { title, author, genre, language, recommendedAge, description };
 }
 
-function handle(sheet, req, user, readers) {
+function handle(sheet, req, user, readers, history) {
   if (req.action === 'add') {
     const book = Object.assign({
       id: Utilities.getUuid(), ownerName: user.name, ownerFlat: user.flat,
-      borrowerName: '', borrowerFlat: '', from: '', to: ''
+      borrowerName: '', borrowerFlat: '', from: '', to: '', loanId: ''
     }, details(req));
     writeRow(sheet, sheet.getLastRow() + 1, HEADERS.map(h => book[h]));
     return;
@@ -81,7 +84,7 @@ function handle(sheet, req, user, readers) {
       throw new Error('Please check the borrowing date');
     }
     // New loans are open-ended. The old to column remains for legacy records.
-    Object.assign(book, { borrowerName: borrower.name, borrowerFlat: borrower.flat, from: req.from, to: '' });
+    Object.assign(book, { borrowerName: borrower.name, borrowerFlat: borrower.flat, from: req.from, to: '', loanId: Utilities.getUuid() });
   } else if (req.action === 'return') {
     if (!isOwner && !isBorrower) throw new Error('Only the owner or borrower can do this');
     if (!blocked) throw new Error('This book is already available');
@@ -90,9 +93,15 @@ function handle(sheet, req, user, readers) {
         (validDate(book.from) && book.from <= today() && returnDate < book.from)) {
       throw new Error('Please check the return date');
     }
-    // No loan history: validate the actual return date, then clear all loan details.
-    // A future-dated loan may be cancelled today even before its start date.
-    Object.assign(book, { borrowerName: '', borrowerFlat: '', from: '', to: '' });
+    // Assign a stable ID to older in-progress loans before logging them.
+    if (!book.loanId) {
+      book.loanId = Utilities.getUuid();
+      writeRow(sheet, row, HEADERS.map(h => book[h]));
+      SpreadsheetApp.flush();
+    }
+    appendLoanHistory(history, book, returnDate, readers);
+    SpreadsheetApp.flush(); // ensure the history row is saved before clearing the active loan
+    Object.assign(book, { borrowerName: '', borrowerFlat: '', from: '', to: '', loanId: '' });
   } else if (req.action === 'remove') {
     if (!isOwner) throw new Error('Only the owner can remove this book');
     if (blocked) throw new Error('Get the book back before removing it');
@@ -105,6 +114,49 @@ function handle(sheet, req, user, readers) {
     throw new Error('Unknown action');
   }
   writeRow(sheet, row, HEADERS.map(h => book[h]));
+}
+
+// Completed loan ledger for the Sheet owner only; never returned via the library API.
+function getBorrowHistorySheet() {
+  const file = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = file.getSheetByName('Borrow History');
+  if (!sheet) sheet = file.insertSheet('Borrow History');
+  if (sheet.getMaxColumns() < HISTORY_HEADERS.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), HISTORY_HEADERS.length - sheet.getMaxColumns());
+  }
+  const range = sheet.getRange(1, 1, 1, HISTORY_HEADERS.length);
+  if (!sheet.getLastRow()) {
+    range.setNumberFormat('@').setValues([HISTORY_HEADERS]);
+  } else if (range.getDisplayValues()[0].some((field, i) => field !== HISTORY_HEADERS[i])) {
+    throw new Error('Unexpected Borrow History headers. Back up and restore the expected column order.');
+  }
+  return sheet;
+}
+
+function appendLoanHistory(sheet, book, returnDate, readers) {
+  // Script lock covers lookup and write. Retrying a partially completed return
+  // with the same persisted loanId cannot add a second history row.
+  const count = sheet.getLastRow() - 1;
+  if (count > 0 && sheet.getRange(2, 1, count, 1).getDisplayValues().some(row => row[0] === book.loanId)) return;
+
+  const identity = readerIdentity(book.borrowerName, book.borrowerFlat);
+  const borrower = readers.find(reader => readerKey(reader) === readerKey(identity)) || identity;
+  const cancelled = validDate(book.from) && returnDate < book.from;
+  const days = validDate(book.from) && !cancelled
+    ? Math.round((Date.parse(returnDate + 'T00:00:00Z') - Date.parse(book.from + 'T00:00:00Z')) / 86400000)
+    : '';
+  const values = [
+    book.loanId, clean(book.id, 100), clean(book.title, 100), clean(book.author, 100),
+    clean(book.genre, 50), clean(book.language, 30), clean(book.ownerName, 30),
+    clean(book.ownerFlat, 10), borrower.name, borrower.flat, clean(book.from, 20),
+    returnDate, returnDate.slice(0, 7), days, cancelled ? 'Cancelled' : 'Returned'
+  ];
+  const row = sheet.getLastRow() + 1;
+  if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+  const range = sheet.getRange(row, 1, 1, HISTORY_HEADERS.length);
+  range.setNumberFormat('@');
+  sheet.getRange(row, HISTORY_HEADERS.indexOf('daysBorrowed') + 1, 1, 1).setNumberFormat('0');
+  range.setValues([values]);
 }
 
 // Directory contains identities only, not loan or login history.
@@ -170,7 +222,7 @@ function validDate(d) {
 
 function isBlocked(book) {
   // Fail closed even if a borrower/date cell was accidentally cleared in the Sheet.
-  return Boolean(book.borrowerName || book.borrowerFlat || book.from || book.to);
+  return Boolean(book.borrowerName || book.borrowerFlat || book.from || book.to || book.loanId);
 }
 
 function getSheet() {

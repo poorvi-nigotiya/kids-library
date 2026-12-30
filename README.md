@@ -1,7 +1,7 @@
 # Kids Book Library — Phase 1 upgrade
 
 ## Scope
-Adds author, genre, language, recommended age and short description; owner-only editing; migration of existing Books sheet; backend loan/return/remove checks. The original theme, single-book addition and existing search remain. No borrowing history or maximum duration; new loans have no due date. A book is blocked immediately on borrowing, including a future start date, and stays blocked until explicitly returned.
+Adds author, genre, language, recommended age and short description; owner-only editing; migration of existing Books sheet; backend loan/return/remove checks. The original theme, single-book addition and existing search remain. New loans have no maximum duration or due date. Completed loans are logged privately in Borrow History. A book is blocked immediately on borrowing, including a future start date, and stays blocked until explicitly returned.
 
 ## Deploy
 1. Back up your Google Sheet (File > Make a copy) and keep the original Apps Script and HTML.
@@ -14,8 +14,8 @@ Adds author, genre, language, recommended age and short description; owner-only 
 Original headers (A–H) are untouched:
 id | title | ownerName | ownerFlat | borrowerName | borrowerFlat | from | to
 
-New headers (I–M):
-author | genre | language | recommendedAge | description
+New headers (I–N):
+author | genre | language | recommendedAge | description | loanId
 
 Existing books and borrowing records are retained. The new fields will initially be blank on legacy entries. Title and language are required for additions and edits; language defaults to English unless changed. Genre, author, age and description (up to 300 characters) are optional. The owner can fill gaps via Edit details, even if the book is borrowed. The script refuses to overwrite unexpected data in the new columns.
 
@@ -27,7 +27,7 @@ Open demo.html locally in a browser; passcode 1234; sample login Ravi / B-202. T
 - Owners may choose **Mark as borrowed** for an available book, select another child from the borrower dropdown (name and flat), and choose the From date, which defaults to today. No To date is requested until return. The backend verifies ownership, prevents self-loans and double booking, and records the borrower. The borrower or owner can mark it as returned. The list is populated from the Readers sheet, automatically seeded from existing owners and active borrowers. Every valid sign-in adds the reader if missing, including children without books. Names are deduplicated by case-insensitive name + normalized flat number. The owner is excluded. If someone is missing, ask them to log in and tap Refresh. The Readers tab stores only name and flat, with no loan history or login timestamps.
 - Script-wide lock guards read/check/write and Sheets writes are flushed before release. A stale request gets an error and refreshed book list.
 - Start defaults to today, not a past date. New loans are open-ended, with no To date or overdue deadline. When marking a loan as returned, the actual return date (To) defaults to today and cannot be in the future or before a past/current start date. Future-start loans can be cancelled today.
-- Books remain blocked until returned; only the owner or borrower can clear loan details. Existing loans with legacy due dates retain their due-date/overdue display until returned. The actual return date is validated but not retained because no borrow history is stored. Owner only can remove available books or edit book details.
+- Books remain blocked until returned; only the owner or borrower can clear loan details. Existing loans with legacy due dates retain their due-date/overdue display until returned. The actual return date is logged privately in Borrow History before current loan details are cleared. Owner only can remove available books or edit book details.
 - The Refresh button fetches current status. Status is current at last successful response (not live pushed updates).
 - Shared passcode and name/flat identity are still weak authentication; someone who knows the passcode can impersonate another child. Restrict use to the trusted community. The app does not collect phone numbers or emails.
 
@@ -76,3 +76,12 @@ Only the public index pages are included in the generated site.
 6. Merge future feature branches into staging, test the staging URL, update the production Apps Script version when code.gs changes, then merge staging into main. Both URLs remain fixed. Apps Script backend updates still need a saved/new version on the corresponding deployment; frontend-only changes do not.
 
 The endpoint is kept out of newly committed source and injected during the build, but it **is visible to users in the delivered HTML/network requests** because this is a static client. Do not treat it as an authentication secret. The real PASSCODE stays inside each Apps Script's Script Properties. A previously committed endpoint remains in Git history. Do not store service credentials in the frontend. Staging and production share an origin; they use separate login keys but paths do not provide a security boundary.
+
+## Borrow History (private Sheet tab)
+The first authenticated request creates the Borrow History tab and adds loanId to Books if missing. Each loan has a unique ID. Active loans stay in Books; confirming a return appends one history row before clearing the current loan. Existing active loans receive an ID and are logged on return; earlier returns that were never recorded cannot be reconstructed. Retrying a return after the history row was saved cannot create a duplicate for the same loan ID.
+
+History columns: loanId, bookId, title, author, genre, language, ownerName, ownerFlat, borrowerName, borrowerFlat, borrowedFrom, returnedOn, returnMonth, daysBorrowed, status.
+
+Dates are ISO text, returnMonth is YYYY-MM for grouping, daysBorrowed is numeric (same-day return = 0), and status is Returned or Cancelled (future-start loan cancelled before start). Book metadata represents the book at the time of return. The tab is not available from the public web app or its API. Keep the Sheet private and limit access to the history, since it contains children's borrowing records.
+
+For a reader summary, make a pivot table from Borrow History: filter status = Returned, use borrowerName plus borrowerFlat as rows, count loanId as values, and optionally group by returnMonth or genre. To count distinct titles rather than loan events, use distinct bookId. Returned books are a proxy for reading, not proof that each book was read.

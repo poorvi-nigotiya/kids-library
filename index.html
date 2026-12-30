@@ -130,7 +130,7 @@ function isoDate(daysAhead = 0) {
 const nice = iso => /^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? new Date(iso + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'date not set';
 const today = () => serverToday || isoDate();
 const isMe = (name, flat) => (name || '').toLowerCase() === user.name.toLowerCase() && (flat || '').toUpperCase().replace(/\s/g, '') === user.flat;
-const isBlocked = b => Boolean(b.borrowerName || b.borrowerFlat || b.from || b.to);
+const isBlocked = b => Boolean(b.borrowerName || b.borrowerFlat || b.from || b.to || b.loanId);
 const GENRES = ['Picture Books', 'Adventure', 'Fantasy & Magic', 'Mystery & Detective', 'Humour & Comics', 'Fairy Tales & Folktales', 'Science & Nature', 'General Knowledge', 'History & Biography', 'Activity & Educational', 'Other'];
 const LANGUAGES = ['English', 'Hindi', 'Gujarati', 'Marathi', 'Other'];
 const AGES = ['0–3', '4–6', '7–9', '10–12', '13+', 'All Ages'];
