@@ -333,6 +333,7 @@ body.guest-view .hero { padding-top:12px; }
 .header-actions #hello { margin:0; }
 .site-footer #change-code { color:#fff; padding:4px 8px; min-height:36px; margin:0 0 4px; font-size:.9rem; }
 .site-footer #change-code:not(:disabled):hover { color:var(--sun); }
+.password-hint { font-size:.85rem; color:var(--muted); margin:0; }
 </style>
 </head>
 <body>
@@ -366,7 +367,7 @@ body.guest-view .hero { padding-top:12px; }
     <button id="nav-admin" type="button" hidden>✅ Manage readers</button>
   </div>
 </nav>
-<p class="demo-notice">Demo only · Admin passcode: 1234 · Approve sample readers via Admin login; initial reader passcode is their flat number. Test data stays in this browser.</p>
+<p class="demo-notice">Demo only · Admin password: 1234 · Approve sample readers via Admin login; initial password for admin-added readers is their flat number. Test data stays in this browser.</p>
 <div id="msg" role="alert"></div>
 
 <section id="login" hidden>
@@ -378,7 +379,7 @@ body.guest-view .hero { padding-top:12px; }
         <button id="reload-flats" class="light" type="button" aria-label="Refresh flats" title="Refresh flats">↻</button>
       </div>
     </div>
-    <label class="details-field">Passcode
+    <label class="details-field">Password
       <input id="reader-passcode" type="password" maxlength="64" autocomplete="current-password" required>
     </label>
     <button id="reader-submit">Login</button>
@@ -388,7 +389,7 @@ body.guest-view .hero { padding-top:12px; }
     </div>
   </form>
   <form id="admin-login" hidden>
-    <label class="details-field">Admin passcode
+    <label class="details-field">Admin password
       <input id="admin-passcode" type="password" maxlength="128" autocomplete="current-password" required>
     </label>
     <div class="row"><button>Admin login</button><button type="button" id="back-reader" class="light">Back</button></div>
@@ -399,6 +400,9 @@ body.guest-view .hero { padding-top:12px; }
   <form id="access-form">
     <label class="details-field">Your name<input id="access-name" maxlength="30" required></label>
     <label class="details-field">Flat number<input id="access-flat" maxlength="10" required></label>
+    <label class="details-field">Choose password<input id="access-password" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
+    <label class="details-field">Confirm password<input id="access-confirm-password" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
+    <p class="password-hint">Use 6–64 characters, not your flat number. You can log in with this password after approval.</p>
     <button>Send access request</button>
     <button type="button" id="cancel-access" class="light">Cancel</button>
   </form>
@@ -424,17 +428,17 @@ body.guest-view .hero { padding-top:12px; }
     <label class="details-field">Flat number<input id="owner-flat" maxlength="10" required></label>
     <button>Add approved reader</button>
   </form>
-  <p>Initial passcodes are the flat numbers. Ask readers to change them promptly.</p>
+  <p>Admin-added readers and password resets use the flat number as the initial password. New access requests use the reader’s chosen password.</p>
   <div class="top"><h3>Reader accounts</h3><button id="admin-refresh" class="light">Refresh</button></div>
   <div id="admin-list"></div>
 </section>
 <section id="change-panel" hidden>
-  <h2>Change passcode</h2>
+  <h2>Change password</h2>
   <form id="change-form">
-    <label class="details-field">Current passcode<input id="current-code" type="password" autocomplete="current-password" maxlength="64" required></label>
-    <label class="details-field">New passcode<input id="new-code" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
-    <label class="details-field">Confirm new passcode<input id="confirm-code" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
-    <div class="row"><button>Save passcode</button><button id="cancel-change" type="button" class="light">Cancel</button></div>
+    <label class="details-field">Current password<input id="current-code" type="password" autocomplete="current-password" maxlength="64" required></label>
+    <label class="details-field">New password<input id="new-code" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
+    <label class="details-field">Confirm new password<input id="confirm-code" type="password" autocomplete="new-password" minlength="6" maxlength="64" required></label>
+    <div class="row"><button>Save password</button><button id="cancel-change" type="button" class="light">Cancel</button></div>
   </form>
 </section>
 
@@ -458,9 +462,9 @@ body.guest-view .hero { padding-top:12px; }
   <div id="list"></div>
 </main>
 <footer class="site-footer">
-  <button id="change-code" type="button" hidden>Change passcode</button>
+  <button id="change-code" type="button" hidden>Change password</button>
   <p><b>Created by:</b> Poorvi Nigotiya</p>
-  <p><small>Demo only. Changes stay on this device. Please don't enter a real passcode.</small></p>
+  <p><small>Demo only. Changes stay on this device. Please don't enter a real password.</small></p>
 </footer>
 <aside id="guest-cta" hidden aria-label="Join Heritage Kids Library">
   <div class="wrap guest-cta-inner">
@@ -586,8 +590,8 @@ function doPost(e) {
       SpreadsheetApp.flush();
       return reply({ catalog });
     }
-    if (req.action === 'requestAccess') {
-      requestReaderAccess(req);
+    if (req.action === 'requestAccess' || req.action === 'requestAccessWithPassword') {
+      requestReaderAccess(req, req.action === 'requestAccessWithPassword');
       SpreadsheetApp.flush();
       return reply({ ok: true, message: 'Request received. You can browse books while the admin reviews access.' });
     }
@@ -641,12 +645,10 @@ function doPost(e) {
     if (!account || !activeAccount(account) || !sameSecret(session.version, account.passcodeHash)) authError();
 
     if (req.action === 'changePasscode') {
-      if (!matchesPasscode(account, req.currentPasscode)) throw new Error('Current passcode is incorrect');
+      if (!matchesPasscode(account, req.currentPasscode)) throw new Error('Current password is incorrect');
       const newCode = req.newPasscode;
-      if (typeof newCode !== 'string' || newCode.length < 6 || newCode.length > 64 ||
-          newCode.trim() !== newCode || newCode.toUpperCase().replace(/\s/g, '') === account.flat ||
-          matchesPasscode(account, newCode)) {
-        throw new Error('Choose a different passcode of 6 to 64 characters, not your flat number');
+      if (!validNewPassword(newCode, account.flat) || matchesPasscode(account, newCode)) {
+        throw new Error('Choose a different password of 6 to 64 characters, not your flat number');
       }
       setPasscode(account, newCode, false);
       saveAccount(accountsSheet, account);
@@ -655,7 +657,7 @@ function doPost(e) {
       return reply({ session: issueSession('reader', account) });
     }
     if (REQUIRE_CHANGE && account.defaultPasscode === 'yes') {
-      return reply({ error: 'Change your initial passcode before using the library', mustChange: true });
+      return reply({ error: 'Change your initial password before using the library', mustChange: true });
     }
 
     readerAuthorized = true;
@@ -687,18 +689,28 @@ function publicCatalog() {
     available: !isBlocked(book)
   }));
 }
-function requestReaderAccess(req) {
+function requestReaderAccess(req, withPassword) {
   const identity = readerIdentity(req.ownerName, req.ownerFlat);
   if (!identity.name || !identity.flat) throw new Error('Enter your name and flat number');
-  // Preserve existing accounts (including disabled ones) and do not reveal their status.
+  const password = req.password;
+  if (withPassword && !validNewPassword(password, identity.flat)) {
+    throw new Error('Choose a password of 6 to 64 characters, not your flat number, without leading or trailing spaces');
+  }
+  // Existing approved, disabled, and credentialed pending accounts are never overwritten.
+  // A legacy pending account without a password may submit one for the admin to approve.
   const sheet = getReadersSheet();
   const accounts = readAccounts(sheet);
-  if (accounts.some(account => readerKey(account) === readerKey(identity))) return;
+  const existing = accounts.find(account => readerKey(account) === readerKey(identity));
+  if (existing && !(withPassword && existing.status === 'Pending' && !existing.passcodeHash && !existing.passcodeSalt)) return;
   // Best-effort throttling for public requests; pending records can never sign in.
   const store = cache(), globalKey = 'access-requests-total', flatKey = 'access-requests-' + identity.flat;
   const total = Number(store.get(globalKey) || 0), perFlat = Number(store.get(flatKey) || 0);
   if (total >= 30 || perFlat >= 4) throw new Error('Too many new access requests. Please try again in a few minutes.');
-  const account = Object.assign(identity, { accountId: Utilities.getUuid(), status: 'Pending' });
+  const account = existing || Object.assign(identity, { accountId: Utilities.getUuid(), status: 'Pending' });
+  if (withPassword) {
+    pepper(true);
+    setPasscode(account, password, false);
+  }
   saveAccount(sheet, account);
   SpreadsheetApp.flush();
   store.put(globalKey, String(total + 1), 600);
@@ -866,6 +878,10 @@ function sameSecret(a, b) {
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
+function validNewPassword(value, flat) {
+  return typeof value === 'string' && value.length >= 6 && value.length <= 64 &&
+    value.trim() === value && value.toUpperCase().replace(/\s/g, '') !== flat;
+}
 function acceptableCode(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 64;
 }
@@ -963,8 +979,11 @@ function preparePendingAccounts(sheet, books) {
 }
 function approveAccount(sheet, account) {
   account.accountId = account.accountId || Utilities.getUuid();
+  // Preserve the password chosen during an access request. Admin-added readers
+  // and older pending records without credentials keep the existing default flow.
+  const preservePassword = account.status === 'Pending' && account.passcodeHash && account.passcodeSalt && account.defaultPasscode === 'no';
   account.status = 'Approved';
-  setPasscode(account, account.flat, true);
+  if (!preservePassword) setPasscode(account, account.flat, true);
   saveAccount(sheet, account);
 }
 function adminAction(req, sheet, accounts) {
@@ -1032,7 +1051,7 @@ function checkThrottle(scope) {
 function failedLogin(scope) {
   const key = 'failed-' + scope;
   cache().put(key, String(Number(cache().get(key) || 0) + 1), 300);
-  throw new Error('Incorrect passcode or no approved reader found');
+  throw new Error('Incorrect password or no approved reader found');
 }
 function clearThrottle(scope) {
   cache().remove('failed-' + scope);
@@ -1181,6 +1200,7 @@ async function request(action, extra = {}) {
     const res = await demoFetch(API_URL, { method: 'POST', body: JSON.stringify({ ...extra, token: user?.token, action }) });
     const data = await res.json();
     if (data.authRequired && user) { resetSession(); sessionExpired = true; }
+    if (data.authRequired && action === 'requestAccessWithPassword') throw new Error('The library backend needs to be updated before you can request access with a password.');
     if (data.mustChange && user) { user.mustChange = true; changing = true; }
     updateData(data);
     if (data.error) throw new Error(data.error);
@@ -1462,10 +1482,10 @@ function renderAdmin() {
   accounts.forEach(account => {
     const box = el('div', '', 'card');
     box.append(el('h3', account.name + ' · ' + account.flat),
-      el('p', account.status + (account.status === 'Approved' ? (account.defaultPasscode ? ' · Initial passcode' : ' · Custom passcode') : '')));
+      el('p', account.status + (account.status === 'Approved' ? (account.defaultPasscode ? ' · Initial password' : ' · Custom password') : '')));
     const row = el('div', '', 'row');
     if (account.status === 'Approved') {
-      row.append(button('Reset passcode', () => {
+      row.append(button('Reset password', () => {
         if (confirm('Reset this reader to their flat number?')) call('adminReset', { accountId: account.accountId });
       }, 'light'));
       row.append(button('Disable', () => {
@@ -1551,7 +1571,7 @@ $('reader-login').onsubmit = async e => {
   const lookup = await request('readerLookup', { flat, passcode });
   if (!lookup || !Array.isArray(lookup.matches) || !lookup.matches.length) return;
   if (lookup.matches.length !== 1) {
-    $('msg').textContent = 'More than one account uses this flat and passcode. Please contact the library admin.';
+    $('msg').textContent = 'More than one account uses this flat and password. Please contact the library admin.';
     return;
   }
   const data = await request('readerLogin', { flat, passcode, accountId: lookup.matches[0].accountId });
@@ -1580,7 +1600,11 @@ $('join-library').onclick = $('login-request-access').onclick;
 $('cancel-access').onclick = () => { guestMode = ''; $('access-form').reset(); render(); };
 $('access-form').onsubmit = async e => {
   e.preventDefault();
-  const data = await request('requestAccess', { ownerName: $('access-name').value, ownerFlat: $('access-flat').value });
+  const password = $('access-password').value;
+  if (password !== $('access-confirm-password').value) {
+    $('msg').textContent = 'Passwords do not match'; return;
+  }
+  const data = await request('requestAccessWithPassword', { ownerName: $('access-name').value, ownerFlat: $('access-flat').value, password });
   if (!data?.ok) return;
   $('access-form').reset(); guestMode = '';
   $('msg').textContent = data.message;
@@ -1613,7 +1637,7 @@ $('cancel-change').onclick = () => { changing = false; $('change-form').reset();
 $('change-form').onsubmit = async e => {
   e.preventDefault();
   if ($('new-code').value !== $('confirm-code').value) {
-    $('msg').textContent = 'New passcodes do not match';
+    $('msg').textContent = 'New passwords do not match';
     return;
   }
   const data = await request('changePasscode', { currentPasscode: $('current-code').value, newPasscode: $('new-code').value });

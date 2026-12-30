@@ -23,8 +23,8 @@ function doPost(e) {
       SpreadsheetApp.flush();
       return reply({ catalog });
     }
-    if (req.action === 'requestAccess') {
-      requestReaderAccess(req);
+    if (req.action === 'requestAccess' || req.action === 'requestAccessWithPassword') {
+      requestReaderAccess(req, req.action === 'requestAccessWithPassword');
       SpreadsheetApp.flush();
       return reply({ ok: true, message: 'Request received. You can browse books while the admin reviews access.' });
     }
@@ -78,12 +78,10 @@ function doPost(e) {
     if (!account || !activeAccount(account) || !sameSecret(session.version, account.passcodeHash)) authError();
 
     if (req.action === 'changePasscode') {
-      if (!matchesPasscode(account, req.currentPasscode)) throw new Error('Current passcode is incorrect');
+      if (!matchesPasscode(account, req.currentPasscode)) throw new Error('Current password is incorrect');
       const newCode = req.newPasscode;
-      if (typeof newCode !== 'string' || newCode.length < 6 || newCode.length > 64 ||
-          newCode.trim() !== newCode || newCode.toUpperCase().replace(/\s/g, '') === account.flat ||
-          matchesPasscode(account, newCode)) {
-        throw new Error('Choose a different passcode of 6 to 64 characters, not your flat number');
+      if (!validNewPassword(newCode, account.flat) || matchesPasscode(account, newCode)) {
+        throw new Error('Choose a different password of 6 to 64 characters, not your flat number');
       }
       setPasscode(account, newCode, false);
       saveAccount(accountsSheet, account);
@@ -92,7 +90,7 @@ function doPost(e) {
       return reply({ session: issueSession('reader', account) });
     }
     if (REQUIRE_CHANGE && account.defaultPasscode === 'yes') {
-      return reply({ error: 'Change your initial passcode before using the library', mustChange: true });
+      return reply({ error: 'Change your initial password before using the library', mustChange: true });
     }
 
     readerAuthorized = true;
@@ -124,18 +122,28 @@ function publicCatalog() {
     available: !isBlocked(book)
   }));
 }
-function requestReaderAccess(req) {
+function requestReaderAccess(req, withPassword) {
   const identity = readerIdentity(req.ownerName, req.ownerFlat);
   if (!identity.name || !identity.flat) throw new Error('Enter your name and flat number');
-  // Preserve existing accounts (including disabled ones) and do not reveal their status.
+  const password = req.password;
+  if (withPassword && !validNewPassword(password, identity.flat)) {
+    throw new Error('Choose a password of 6 to 64 characters, not your flat number, without leading or trailing spaces');
+  }
+  // Existing approved, disabled, and credentialed pending accounts are never overwritten.
+  // A legacy pending account without a password may submit one for the admin to approve.
   const sheet = getReadersSheet();
   const accounts = readAccounts(sheet);
-  if (accounts.some(account => readerKey(account) === readerKey(identity))) return;
+  const existing = accounts.find(account => readerKey(account) === readerKey(identity));
+  if (existing && !(withPassword && existing.status === 'Pending' && !existing.passcodeHash && !existing.passcodeSalt)) return;
   // Best-effort throttling for public requests; pending records can never sign in.
   const store = cache(), globalKey = 'access-requests-total', flatKey = 'access-requests-' + identity.flat;
   const total = Number(store.get(globalKey) || 0), perFlat = Number(store.get(flatKey) || 0);
   if (total >= 30 || perFlat >= 4) throw new Error('Too many new access requests. Please try again in a few minutes.');
-  const account = Object.assign(identity, { accountId: Utilities.getUuid(), status: 'Pending' });
+  const account = existing || Object.assign(identity, { accountId: Utilities.getUuid(), status: 'Pending' });
+  if (withPassword) {
+    pepper(true);
+    setPasscode(account, password, false);
+  }
   saveAccount(sheet, account);
   SpreadsheetApp.flush();
   store.put(globalKey, String(total + 1), 600);
@@ -303,6 +311,10 @@ function sameSecret(a, b) {
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
+function validNewPassword(value, flat) {
+  return typeof value === 'string' && value.length >= 6 && value.length <= 64 &&
+    value.trim() === value && value.toUpperCase().replace(/\s/g, '') !== flat;
+}
 function acceptableCode(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 64;
 }
@@ -400,8 +412,11 @@ function preparePendingAccounts(sheet, books) {
 }
 function approveAccount(sheet, account) {
   account.accountId = account.accountId || Utilities.getUuid();
+  // Preserve the password chosen during an access request. Admin-added readers
+  // and older pending records without credentials keep the existing default flow.
+  const preservePassword = account.status === 'Pending' && account.passcodeHash && account.passcodeSalt && account.defaultPasscode === 'no';
   account.status = 'Approved';
-  setPasscode(account, account.flat, true);
+  if (!preservePassword) setPasscode(account, account.flat, true);
   saveAccount(sheet, account);
 }
 function adminAction(req, sheet, accounts) {
@@ -469,7 +484,7 @@ function checkThrottle(scope) {
 function failedLogin(scope) {
   const key = 'failed-' + scope;
   cache().put(key, String(Number(cache().get(key) || 0) + 1), 300);
-  throw new Error('Incorrect passcode or no approved reader found');
+  throw new Error('Incorrect password or no approved reader found');
 }
 function clearThrottle(scope) {
   cache().remove('failed-' + scope);
