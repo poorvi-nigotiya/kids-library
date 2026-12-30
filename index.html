@@ -216,11 +216,61 @@ form > :last-child { margin-bottom: 0; }
   .top > button { padding-inline: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Header and navigation follow the supplied treehouse reference. */
+body { display: flex; flex-direction: column; padding-bottom: 0; }
+.site-header { border-bottom: 0; }
+.header-actions { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; padding-top:12px; }
+#hello { font-size:1rem; margin:8px 0 0; color:var(--ink); font-weight:600; }
+.auth-controls { display:flex; flex-direction:column; align-items:center; margin-left:auto; }
+.header-actions button { margin:0; }
+#logout { background:var(--sun); color:var(--ink); border-color:transparent; }
+#change-code { background:none; border:0; color:var(--dark); text-decoration:underline; font-size:.82rem; font-weight:400; padding:2px 4px; min-height:30px; }
+#change-code:not(:disabled):hover { background:none; box-shadow:none; }
+.hero { gap:16px; padding-block:0 8px; }
+.hero svg { width:clamp(100px,25vw,170px); }
+.hero h1 { font-size:clamp(1.6rem,5vw,2.4rem); }
+.hero p { margin:4px 0; }
+.site-nav { background:var(--green); }
+.site-nav .wrap { display:flex; gap:8px; flex-wrap:wrap; padding-block:10px; }
+.site-nav button { background:var(--dark); color:#fff; }
+.site-nav button.active { background:var(--sun); color:var(--ink); }
+.site-nav button:not(.active):not(:disabled):hover { background:#194D2E; }
+#guest-actions { display:contents; }
+#guest-actions button { min-width:0; }
+#guest-actions[hidden], #reader-navigation[hidden] { display:none!important; }
+#reader-navigation { display:contents; }
+#add-panel { margin:0 auto; width:100%; }
+#add-panel summary { display:none; }
+#add-panel[open] { max-width:420px; padding:20px; border:0; box-shadow:var(--shadow); border-radius:18px; }
+#add-panel h2 { margin-bottom:16px; }
+.site-footer { margin-top:auto; text-align:center; font-size:.9rem; padding:18px 16px 24px; background:var(--dark); color:#fff; }
+.site-footer p { margin:4px 0; }
+#guest-catalog, #app, #admin-panel, #login, #access-panel, #change-panel { margin-bottom:24px; }
+@media (max-width:600px) {
+  body { padding-bottom:0; }
+  .hero { gap:10px; }
+  .hero svg { width:84px; }
+  .hero h1 { font-size:1.45rem; line-height:1.2; }
+  .hero p { font-size:.95rem; }
+  .site-nav { position:sticky; top:0; z-index:10; box-shadow:0 3px 10px #0003; }
+  .site-nav .wrap { flex-wrap:nowrap; gap:6px; padding-block:8px; }
+  .site-nav button { flex:1; min-width:0; padding:6px 4px; border-radius:14px; font-size:.85rem; line-height:1.25; }
+  #guest-actions button { flex:1; padding:6px 4px; }
+  #add-panel[open] { padding:16px; }
+}
 </style>
 </head>
 <body>
 <header class="site-header">
-  <div class="wrap header-actions"><button id="logout" class="light" hidden>Log out</button></div>
+  <div class="wrap header-actions">
+    <strong id="hello"></strong>
+    <div class="auth-controls">
+      <button id="open-login" type="button">Login</button>
+      <button id="logout" type="button" hidden>Logout</button>
+      <button id="change-code" type="button" hidden>Change passcode</button>
+    </div>
+  </div>
   <div class="wrap hero">
     <svg viewBox="0 0 120 120" role="img" aria-label="Treehouse with an owl">
       <rect x="52" y="60" width="18" height="60" fill="#8B5A2B"/>
@@ -232,12 +282,19 @@ form > :last-child { margin-bottom: 0; }
     <div class="hero-copy"><h1>Heritage Kids Library</h1><p>Climb in. Pick a book. Share the fun!</p></div>
   </div>
 </header>
+<nav class="site-nav" aria-label="Library navigation">
+  <div class="wrap">
+    <button id="nav-books" type="button" class="active">📚 Book list</button>
+    <div id="reader-navigation" hidden>
+      <button id="nav-mine" type="button">🎒 My books</button>
+      <button id="nav-add" type="button">➕ Add book</button>
+    </div>
+    <div id="guest-actions" hidden><button id="open-access" type="button">Request access</button></div>
+    <button id="nav-admin" type="button" hidden>✅ Manage readers</button>
+  </div>
+</nav>
 <div id="msg" role="alert"></div>
 
-<div id="guest-actions" class="row" hidden>
-  <button id="open-login" type="button">Log in</button>
-  <button id="open-access" class="light" type="button">Request access</button>
-</div>
 <section id="login" hidden>
   <form id="reader-login">
     <label class="details-field">Flat number
@@ -297,16 +354,19 @@ form > :last-child { margin-bottom: 0; }
 </section>
 
 <main id="app" hidden>
-  <div class="top"><p id="hello"></p><button id="refresh" class="light">Refresh</button></div>
+  <div id="book-list-heading" class="top"><h2 id="book-list-title">Book list</h2><button id="refresh" class="light">Refresh</button></div>
   <p id="initial-warning" hidden>Your initial passcode is your flat number. Change it to a private passcode.</p>
-  <button id="change-code" class="light" type="button">Change passcode</button>
   <details id="add-panel">
     <summary>Add a book</summary>
+    <h2>➕ Add a book</h2>
     <div id="add-container"></div>
   </details>
-  <form><input id="search" type="search" placeholder="Search by book or friend"></form>
+  <form id="reader-search-form"><input id="search" type="search" placeholder="Search by book or friend"></form>
   <div id="list"></div>
 </main>
+<footer class="site-footer">
+  <p><b>Created by:</b> Poorvi Nigotiya</p>
+</footer>
 
 <script>
 // Injected from GitHub Actions secrets when building the Pages site.
@@ -317,6 +377,7 @@ const STORAGE_KEY = 'library-user';
 let user = null, books = [], readers = [], accounts = [], busy = false, serverToday = "";
 let adminMode = false, changing = false, loginMatches = [], flats = [];
 let guestMode = "", catalog = [], catalogLoaded = false;
+let readerView = 'books';
 try {
   const previous = JSON.parse(localStorage.getItem(STORAGE_KEY));
   if (previous?.token && previous.role === 'reader') user = { token: previous.token, role: 'reader', name: previous.name, flat: previous.flat, accountId: previous.accountId, defaultPasscode: !!previous.defaultPasscode, mustChange: !!previous.mustChange };
@@ -333,7 +394,7 @@ function saveSession(session) {
 function resetSession() {
   try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
   user = null; books = []; readers = []; accounts = []; loginMatches = []; serverToday = '';
-  adminMode = false; changing = false; guestMode = '';
+  adminMode = false; changing = false; guestMode = ''; readerView = 'books';
   $('access-form').reset();
   $('reader-login').reset();
   $('admin-login').reset();
@@ -490,7 +551,8 @@ function detailsForm(book, onCancel) {
     if (book) data.id = book.id;
     if (await call(book ? 'edit' : 'add', data) && !book) {
       form.reset();
-      $('add-panel').open = false;
+      readerView = 'books';
+      render();
     }
   };
   return form;
@@ -663,7 +725,19 @@ function render() {
   const signedIn = Boolean(user);
   const admin = user?.role === 'admin';
   const reader = user?.role === 'reader';
+  const readerReady = reader && !changing && !user?.mustChange;
+  $('hello').textContent = signedIn ? 'Hi ' + (user.name || 'Admin') : '';
+  $('open-login').hidden = signedIn;
+  $('change-code').hidden = !reader || Boolean(changing || user?.mustChange);
   $('guest-actions').hidden = signedIn;
+  $('reader-navigation').hidden = !readerReady;
+  $('nav-books').hidden = admin || (reader && !readerReady);
+  $('nav-admin').hidden = !admin;
+  $('nav-books').classList.toggle('active', !admin && (reader ? readerView === 'books' : !guestMode));
+  $('open-access').classList.toggle('active', !signedIn && guestMode === 'access');
+  $('nav-mine').classList.toggle('active', readerView === 'mine');
+  $('nav-add').classList.toggle('active', readerView === 'add');
+  $('nav-admin').classList.toggle('active', admin);
   $('guest-catalog').hidden = signedIn;
   $('login').hidden = signedIn || guestMode !== 'login';
   $('access-panel').hidden = signedIn || guestMode !== 'access';
@@ -681,16 +755,35 @@ function render() {
   $('app').hidden = !reader || changing || user?.mustChange;
   if (admin) renderAdmin();
   if (reader && !$('app').hidden) {
-    $('hello').textContent = 'Hi ' + user.name + ' from ' + user.flat + '!';
+    const adding = readerView === 'add';
+    $('book-list-heading').hidden = adding;
+    $('reader-search-form').hidden = adding;
+    $('list').hidden = adding;
+    $('add-panel').hidden = !adding;
+    $('add-panel').open = adding;
+    $('book-list-title').textContent = readerView === 'mine' ? 'My books' : 'Book list';
     $('initial-warning').hidden = !user.defaultPasscode;
     const q = $('search').value.toLowerCase();
-    const shown = books.filter(b => (bookSearchText(b) + ' ' + b.ownerName + ' ' + b.ownerFlat).toLowerCase().includes(q))
+    const shown = books.filter(b => (readerView !== 'mine' || isMe(b.ownerName, b.ownerFlat)) && (bookSearchText(b) + ' ' + b.ownerName + ' ' + b.ownerFlat).toLowerCase().includes(q))
       .sort((x, y) => x.title.localeCompare(y.title));
-    $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', 'No books to show yet.')]));
+    $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', readerView === 'mine' ? 'No matching books of your own yet.' : 'No books to show yet.')]));
   }
   renderGuestCatalog();
   if (busy) document.querySelectorAll('button').forEach(b => b.disabled = true);
 }
+
+function chooseReaderView(view) {
+  if (user?.role !== 'reader' || changing || user.mustChange) return;
+  readerView = view;
+  render();
+}
+$('nav-books').onclick = () => {
+  if (user?.role === 'reader') chooseReaderView('books');
+  else if (!user) { guestMode = ''; adminMode = false; render(); }
+};
+$('nav-mine').onclick = () => chooseReaderView('mine');
+$('nav-add').onclick = () => chooseReaderView('add');
+$('nav-admin').onclick = () => render();
 
 $('reader-login').onsubmit = async e => {
   e.preventDefault();
@@ -708,6 +801,7 @@ $('reader-login').onsubmit = async e => {
   if (!data?.session || data.session.role !== 'reader') return;
   $('search').value = $('guest-search').value;
   saveSession(data.session);
+  readerView = 'books';
   $('reader-login').reset();
   setMatches([]);
   changing = Boolean(user.mustChange);
