@@ -200,10 +200,31 @@ function card(book) {
   if (isBlocked(book)) {
     const who = isMe(book.borrowerName, book.borrowerFlat) ? 'you' : (book.borrowerName || 'Unknown borrower') + (book.borrowerFlat ? ` (${book.borrowerFlat})` : '');
     box.append(
-      el('p', `Blocked from ${nice(book.from)} to ${nice(book.to)}`, 'taken'),
+      el('p', `Blocked from ${nice(book.from)}${book.to ? ' to ' + nice(book.to) : ''}`, 'taken'),
       el('p', `Borrowed by ${who}${book.to && book.to < today() ? ' · Overdue' : ''}`));
     if (mine || isMe(book.borrowerName, book.borrowerFlat)) {
-      box.append(button('Mark as returned', () => call('return', { id: book.id })));
+      const returnForm = el('form');
+      returnForm.hidden = true;
+      const date = el('input');
+      date.name = 'returnDate';
+      date.type = 'date';
+      date.required = true;
+      const openReturn = button('Mark as returned', () => {
+        date.value = date.max = today();
+        date.min = book.from && book.from <= today() ? book.from : '';
+        returnForm.hidden = false;
+        openReturn.hidden = true;
+      });
+      const label = el('label', 'Return date (To)', 'details-field');
+      label.append(date);
+      const actions = el('div', '', 'row');
+      actions.append(el('button', 'Confirm return'), button('Cancel', () => { returnForm.hidden = true; openReturn.hidden = false; }, 'light'));
+      returnForm.append(label, actions);
+      returnForm.onsubmit = e => {
+        e.preventDefault();
+        call('return', { id: book.id, to: date.value });
+      };
+      box.append(openReturn, returnForm);
     }
     return box;
   }
@@ -214,8 +235,7 @@ function card(book) {
   }
 
   const open = button(mine ? 'Mark as borrowed' : 'Borrow', () => {
-    from.value = from.min = to.min = today();
-    to.value = '';
+    from.value = from.min = today();
     form.hidden = false;
     open.hidden = true;
   });
@@ -241,20 +261,19 @@ function card(book) {
     if (!choices.length) form.append(el('p', 'No other readers yet. Ask them to sign in, then tap Refresh.'));
   }
 
-  const from = el('input'), to = el('input');
-  from.type = to.type = 'date';
-  from.required = to.required = true;
-  from.value = from.min = to.min = today();
-  to.value = '';
-  from.onchange = () => { to.min = from.value; if (to.value && to.value < from.value) to.value = ''; };
-  const dates = el('div', '', 'row'), a = el('label', 'From'), b = el('label', 'To');
-  a.append(from); b.append(to); dates.append(a, b);
+  const from = el('input');
+  from.name = 'borrowFrom';
+  from.type = 'date';
+  from.required = true;
+  from.value = from.min = today();
+  const dateLabel = el('label', 'From', 'details-field');
+  dateLabel.append(from);
   const actions = el('div', '', 'row');
   actions.append(el('button', 'Confirm'), button('Cancel', () => { form.hidden = true; open.hidden = false; }, 'light'));
-  form.append(dates, actions);
+  form.append(dateLabel, actions);
   form.onsubmit = e => {
     e.preventDefault();
-    const payload = { id: book.id, from: from.value, to: to.value };
+    const payload = { id: book.id, from: from.value };
     if (mine) {
       if (borrowerSelect.value === '') return;
       const selected = choices[Number(borrowerSelect.value)];

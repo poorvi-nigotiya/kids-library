@@ -1,7 +1,7 @@
 # Kids Book Library — Phase 1 upgrade
 
 ## Scope
-Adds author, genre, language, recommended age and short description; owner-only editing; migration of existing Books sheet; backend loan/return/remove checks. The original theme, single-book addition and existing search remain. No borrowing history, maximum duration, or preselected return date. A book is blocked immediately on borrowing, including a future start date, and stays blocked until explicitly returned.
+Adds author, genre, language, recommended age and short description; owner-only editing; migration of existing Books sheet; backend loan/return/remove checks. The original theme, single-book addition and existing search remain. No borrowing history or maximum duration; new loans have no due date. A book is blocked immediately on borrowing, including a future start date, and stays blocked until explicitly returned.
 
 ## Deploy
 1. Back up your Google Sheet (File > Make a copy) and keep the original Apps Script and HTML.
@@ -24,10 +24,10 @@ Open demo.html locally in a browser; passcode 1234; sample login Ravi / B-202. T
 
 ## Loan rules
 - Owner cannot borrow their own book; another borrower cannot take a blocked book.
-- Owners may choose **Mark as borrowed** for an available book, select another child from the borrower dropdown (name and flat), and choose loan dates. The From date defaults to today; the To date is blank. The backend verifies ownership, prevents self-loans and double booking, and records the borrower. The borrower or owner can mark it as returned. The list is populated from the Readers sheet, automatically seeded from existing owners and active borrowers. Every valid sign-in adds the reader if missing, including children without books. Names are deduplicated by case-insensitive name + normalized flat number. The owner is excluded. If someone is missing, ask them to log in and tap Refresh. The Readers tab stores only name and flat, with no loan history or login timestamps.
+- Owners may choose **Mark as borrowed** for an available book, select another child from the borrower dropdown (name and flat), and choose the From date, which defaults to today. No To date is requested until return. The backend verifies ownership, prevents self-loans and double booking, and records the borrower. The borrower or owner can mark it as returned. The list is populated from the Readers sheet, automatically seeded from existing owners and active borrowers. Every valid sign-in adds the reader if missing, including children without books. Names are deduplicated by case-insensitive name + normalized flat number. The owner is excluded. If someone is missing, ask them to log in and tap Refresh. The Readers tab stores only name and flat, with no loan history or login timestamps.
 - Script-wide lock guards read/check/write and Sheets writes are flushed before release. A stale request gets an error and refreshed book list.
-- Start defaults to today, not a past date; return date is blank and must be selected, on/after start. No fixed loan length.
-- Books remain blocked once overdue; only owner or borrower can clear loan details. Owner only can remove available books or edit book details.
+- Start defaults to today, not a past date. New loans are open-ended, with no To date or overdue deadline. When marking a loan as returned, the actual return date (To) defaults to today and cannot be in the future or before a past/current start date. Future-start loans can be cancelled today.
+- Books remain blocked until returned; only the owner or borrower can clear loan details. Existing loans with legacy due dates retain their due-date/overdue display until returned. The actual return date is validated but not retained because no borrow history is stored. Owner only can remove available books or edit book details.
 - The Refresh button fetches current status. Status is current at last successful response (not live pushed updates).
 - Shared passcode and name/flat identity are still weak authentication; someone who knows the passcode can impersonate another child. Restrict use to the trusted community. The app does not collect phone numbers or emails.
 

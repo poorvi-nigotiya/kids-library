@@ -77,13 +77,21 @@ function handle(sheet, req, user, readers) {
       : user;
     if (!borrower) throw new Error('Select an existing reader. Ask them to sign in first if they are missing.');
     if (same(borrower, book.ownerName, book.ownerFlat)) throw new Error('The owner cannot borrow their own book');
-    if (!validDate(req.from) || !validDate(req.to) || req.from < today() || req.to < req.from) {
-      throw new Error('Please check the dates');
+    if (!validDate(req.from) || req.from < today()) {
+      throw new Error('Please check the borrowing date');
     }
-    Object.assign(book, { borrowerName: borrower.name, borrowerFlat: borrower.flat, from: req.from, to: req.to });
+    // New loans are open-ended. The old to column remains for legacy records.
+    Object.assign(book, { borrowerName: borrower.name, borrowerFlat: borrower.flat, from: req.from, to: '' });
   } else if (req.action === 'return') {
     if (!isOwner && !isBorrower) throw new Error('Only the owner or borrower can do this');
     if (!blocked) throw new Error('This book is already available');
+    const returnDate = req.to === undefined ? today() : req.to;
+    if (!validDate(returnDate) || returnDate > today() ||
+        (validDate(book.from) && book.from <= today() && returnDate < book.from)) {
+      throw new Error('Please check the return date');
+    }
+    // No loan history: validate the actual return date, then clear all loan details.
+    // A future-dated loan may be cancelled today even before its start date.
     Object.assign(book, { borrowerName: '', borrowerFlat: '', from: '', to: '' });
   } else if (req.action === 'remove') {
     if (!isOwner) throw new Error('Only the owner can remove this book');
