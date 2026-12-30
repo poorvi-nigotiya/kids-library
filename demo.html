@@ -163,13 +163,20 @@ function handle(sheet, req, user) {
   const isBorrower = same(user, book.borrowerName, book.borrowerFlat);
   const blocked = isBlocked(book);
 
-  if (req.action === 'borrow') {
-    if (isOwner) throw new Error('This is your own book');
+  if (req.action === 'borrow' || req.action === 'lend') {
+    const lending = req.action === 'lend';
+    if (lending && !isOwner) throw new Error('Only the owner can mark this book as borrowed');
+    if (!lending && isOwner) throw new Error('This is your own book');
     if (blocked) throw new Error('Someone has already borrowed this book');
+    const borrower = lending
+      ? { name: clean(req.borrowerName, 30), flat: clean(req.borrowerFlat, 10).toUpperCase().replace(/\s/g, '') }
+      : user;
+    if (!borrower.name || !borrower.flat) throw new Error("Enter the borrower's name and flat number");
+    if (same(borrower, book.ownerName, book.ownerFlat)) throw new Error('The owner cannot borrow their own book');
     if (!validDate(req.from) || !validDate(req.to) || req.from < today() || req.to < req.from) {
       throw new Error('Please check the dates');
     }
-    Object.assign(book, { borrowerName: user.name, borrowerFlat: user.flat, from: req.from, to: req.to });
+    Object.assign(book, { borrowerName: borrower.name, borrowerFlat: borrower.flat, from: req.from, to: req.to });
   } else if (req.action === 'return') {
     if (!isOwner && !isBorrower) throw new Error('Only the owner or borrower can do this');
     if (!blocked) throw new Error('This book is already available');
@@ -408,22 +415,48 @@ function card(book) {
   box.append(el('p', 'Available', 'free'));
   if (mine) {
     box.append(button('Remove', () => confirm(`Remove "${book.title}"?`) && call('remove', { id: book.id }), 'light'));
-  } else {
-    const open = button('Borrow', () => { form.hidden = false; open.hidden = true; });
-    const form = el('form');
-    form.hidden = true;
-    const from = el('input'), to = el('input');
-    from.type = to.type = 'date';
-    from.required = to.required = true;
-    from.value = from.min = to.min = today();
-    to.value = '';
-    from.onchange = () => { to.min = from.value; if (to.value && to.value < from.value) to.value = ''; };
-    const dates = el('div', '', 'row'), a = el('label', 'From'), b = el('label', 'To');
-    a.append(from); b.append(to); dates.append(a, b);
-    form.append(dates, el('button', 'Confirm'));
-    form.onsubmit = e => { e.preventDefault(); call('borrow', { id: book.id, from: from.value, to: to.value }); };
-    box.append(open, form);
   }
+
+  const open = button(mine ? 'Mark as borrowed' : 'Borrow', () => { form.hidden = false; open.hidden = true; });
+  const form = el('form');
+  form.hidden = true;
+  const borrowerName = el('input'), borrowerFlat = el('input');
+  if (mine) {
+    borrowerName.name = 'borrowerName';
+    borrowerName.maxLength = 30;
+    borrowerName.required = true;
+    borrowerName.autocomplete = 'off';
+    borrowerName.placeholder = 'e.g. Anaya';
+    borrowerFlat.name = 'borrowerFlat';
+    borrowerFlat.maxLength = 10;
+    borrowerFlat.required = true;
+    borrowerFlat.autocomplete = 'off';
+    borrowerFlat.placeholder = 'e.g. A-304';
+    const nameLabel = el('label', "Borrower's name *", 'details-field');
+    const flatLabel = el('label', "Borrower's flat number *", 'details-field');
+    nameLabel.append(borrowerName);
+    flatLabel.append(borrowerFlat);
+    form.append(nameLabel, flatLabel);
+  }
+
+  const from = el('input'), to = el('input');
+  from.type = to.type = 'date';
+  from.required = to.required = true;
+  from.value = from.min = to.min = today();
+  to.value = '';
+  from.onchange = () => { to.min = from.value; if (to.value && to.value < from.value) to.value = ''; };
+  const dates = el('div', '', 'row'), a = el('label', 'From'), b = el('label', 'To');
+  a.append(from); b.append(to); dates.append(a, b);
+  const actions = el('div', '', 'row');
+  actions.append(el('button', 'Confirm'), button('Cancel', () => { form.hidden = true; open.hidden = false; }, 'light'));
+  form.append(dates, actions);
+  form.onsubmit = e => {
+    e.preventDefault();
+    const payload = { id: book.id, from: from.value, to: to.value };
+    if (mine) Object.assign(payload, { borrowerName: borrowerName.value, borrowerFlat: borrowerFlat.value });
+    call(mine ? 'lend' : 'borrow', payload);
+  };
+  box.append(open, form);
   return box;
 }
 

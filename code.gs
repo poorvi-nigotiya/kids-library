@@ -65,13 +65,20 @@ function handle(sheet, req, user) {
   const isBorrower = same(user, book.borrowerName, book.borrowerFlat);
   const blocked = isBlocked(book);
 
-  if (req.action === 'borrow') {
-    if (isOwner) throw new Error('This is your own book');
+  if (req.action === 'borrow' || req.action === 'lend') {
+    const lending = req.action === 'lend';
+    if (lending && !isOwner) throw new Error('Only the owner can mark this book as borrowed');
+    if (!lending && isOwner) throw new Error('This is your own book');
     if (blocked) throw new Error('Someone has already borrowed this book');
+    const borrower = lending
+      ? { name: clean(req.borrowerName, 30), flat: clean(req.borrowerFlat, 10).toUpperCase().replace(/\s/g, '') }
+      : user;
+    if (!borrower.name || !borrower.flat) throw new Error("Enter the borrower's name and flat number");
+    if (same(borrower, book.ownerName, book.ownerFlat)) throw new Error('The owner cannot borrow their own book');
     if (!validDate(req.from) || !validDate(req.to) || req.from < today() || req.to < req.from) {
       throw new Error('Please check the dates');
     }
-    Object.assign(book, { borrowerName: user.name, borrowerFlat: user.flat, from: req.from, to: req.to });
+    Object.assign(book, { borrowerName: borrower.name, borrowerFlat: borrower.flat, from: req.from, to: req.to });
   } else if (req.action === 'return') {
     if (!isOwner && !isBorrower) throw new Error('Only the owner or borrower can do this');
     if (!blocked) throw new Error('This book is already available');

@@ -24,6 +24,7 @@ Open demo.html locally in a browser; passcode 1234; sample login Ravi / B-202. T
 
 ## Loan rules
 - Owner cannot borrow their own book; another borrower cannot take a blocked book.
+- Owners may choose **Mark as borrowed** for an available book and enter another child's name, flat number and loan dates. The backend verifies ownership, prevents self-loans and double booking, and records the borrower. The borrower or owner can mark it as returned. Use the borrower's usual login name and flat number.
 - Script-wide lock guards read/check/write and Sheets writes are flushed before release. A stale request gets an error and refreshed book list.
 - Start defaults to today, not a past date; return date is blank and must be selected, on/after start. No fixed loan length.
 - Books remain blocked once overdue; only owner or borrower can clear loan details. Owner only can remove available books or edit book details.
