@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Our Book Library</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; background: #f6f4ee; color: #222; max-width: 560px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.5rem; }
+  input, button { font: inherit; padding: 10px; border-radius: 8px; border: 1px solid #bbb; }
+  input { width: 100%; background: #fff; }
+  button { background: #2f6f4e; color: #fff; border: 0; cursor: pointer; }
+  button.light { background: #e4e1d8; color: #222; }
+  button:disabled { opacity: .5; }
+  form { display: grid; gap: 8px; margin-bottom: 16px; }
+  .top, .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 10px; }
+  .card h3 { margin: 0 0 4px; font-size: 1.05rem; }
+  .card p { margin: 4px 0; color: #555; }
+  .card .free { color: #2f6f4e; font-weight: 600; }
+  .card .taken { color: #a34a12; font-weight: 600; }
+  .card label { flex: 1; font-size: .85rem; }
+  #msg { color: #b00020; min-height: 1.2em; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>📚 Our Book Library</h1>
+  <button id="logout" class="light" hidden>Log out</button>
+</div>
+<div id="msg" role="alert"></div>
+
+<form id="login" hidden>
+  <input id="name" placeholder="Your first name" maxlength="30" required>
+  <input id="flat" placeholder="Flat number (e.g. A-101)" maxlength="10" required>
+  <input id="passcode" type="password" placeholder="Secret code" required>
+  <button>Enter</button>
+</form>
+
+<main id="app" hidden>
+  <p id="hello"></p>
+  <form id="add" class="row">
+    <input id="title" placeholder="Add your book" maxlength="100" required>
+    <button>Add</button>
+  </form>
+  <form><input id="search" type="search" placeholder="Search by book or friend"></form>
+  <div id="list"></div>
+</main>
+
+<script>
+// Paste your Apps Script web app URL (ends with /exec) between the quotes
+const API_URL = 'PASTE_YOUR_WEB_APP_URL_HERE';
+
+const $ = id => document.getElementById(id);
+let user = null, books = [], busy = false;
+
+try { user = JSON.parse(localStorage.getItem('library-user')); } catch (e) {}
+
+async function call(action, extra = {}) {
+  if (busy) return false;
+  busy = true;
+  document.querySelectorAll('button').forEach(b => b.disabled = true);
+  $('msg').textContent = 'Please wait…';
+  try {
+    const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ ...user, ...extra, action }) });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    books = data.books;
+    $('msg').textContent = '';
+    return true;
+  } catch (err) {
+    $('msg').textContent = err instanceof TypeError || err instanceof SyntaxError
+      ? 'Could not reach the library. Please try again.' : err.message;
+    return false;
+  } finally {
+    busy = false;
+    document.querySelectorAll('button').forEach(b => b.disabled = false);
+    render();
+  }
+}
+
+// Builds elements with textContent, so book names can never run as code
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(text, onClick, className) {
+  const b = el('button', text, className);
+  b.type = 'button';
+  b.onclick = onClick;
+  return b;
+}
+
+function isoDate(daysAhead = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + daysAhead);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 10);
+}
+
+const nice = iso => new Date(iso + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+const isMe = (name, flat) => name.toLowerCase() === user.name.toLowerCase() && flat === user.flat;
+
+function card(book) {
+  const box = el('div', '', 'card');
+  const mine = isMe(book.ownerName, book.ownerFlat);
+  box.append(el('h3', book.title), el('p', mine ? 'Your book' : `Owner: ${book.ownerName} (${book.ownerFlat})`));
+
+  if (book.borrowerName) {
+    const who = isMe(book.borrowerName, book.borrowerFlat) ? 'you' : `${book.borrowerName} (${book.borrowerFlat})`;
+    box.append(
+      el('p', `Blocked from ${nice(book.from)} to ${nice(book.to)}`, 'taken'),
+      el('p', `Borrowed by ${who}${book.to < isoDate() ? ' · return is overdue' : ''}`));
+    if (mine || isMe(book.borrowerName, book.borrowerFlat)) {
+      box.append(button('Mark as returned', () => call('return', { id: book.id })));
+    }
+    return box;
+  }
+
+  box.append(el('p', 'Available', 'free'));
+  if (mine) {
+    box.append(button('Remove', () => confirm(`Remove "${book.title}"?`) && call('remove', { id: book.id }), 'light'));
+  } else {
+    const open = button('Borrow', () => { form.hidden = false; open.hidden = true; });
+    const form = el('form');
+    form.hidden = true;
+    const from = el('input'), to = el('input');
+    from.type = to.type = 'date';
+    from.required = to.required = true;
+    from.value = from.min = to.min = isoDate();
+    to.value = isoDate(7);
+    from.onchange = () => { to.min = from.value; if (to.value < from.value) to.value = from.value; };
+    const dates = el('div', '', 'row'), a = el('label', 'From'), b = el('label', 'To');
+    a.append(from); b.append(to); dates.append(a, b);
+    form.append(dates, el('button', 'Confirm'));
+    form.onsubmit = e => { e.preventDefault(); call('borrow', { id: book.id, from: from.value, to: to.value }); };
+    box.append(open, form);
+  }
+  return box;
+}
+
+function render() {
+  $('login').hidden = !!user;
+  $('app').hidden = $('logout').hidden = !user;
+  if (!user) return;
+  $('hello').textContent = `Hi ${user.name} from ${user.flat}!`;
+  const q = $('search').value.toLowerCase();
+  const shown = books
+    .filter(b => `${b.title} ${b.ownerName} ${b.ownerFlat}`.toLowerCase().includes(q))
+    .sort((x, y) => x.title.localeCompare(y.title));
+  $('list').replaceChildren(...(shown.length ? shown.map(card) : [el('p', 'No books to show yet.')]));
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  user = {
+    name: $('name').value.replace(/\s+/g, ' ').trim(),
+    flat: $('flat').value.replace(/\s/g, '').toUpperCase(),
+    passcode: $('passcode').value
+  };
+  if (await call('list')) {
+    try { localStorage.setItem('library-user', JSON.stringify(user)); } catch (err) {}
+  } else {
+    user = null;
+    render();
+  }
+};
+
+$('add').onsubmit = async e => {
+  e.preventDefault();
+  if (await call('add', { title: $('title').value })) $('title').value = '';
+};
+$('search').oninput = render;
+$('search').form.onsubmit = e => e.preventDefault();
+$('logout').onclick = () => {
+  try { localStorage.removeItem('library-user'); } catch (e) {}
+  user = null; books = []; $('login').reset(); $('msg').textContent = ''; render();
+};
+
+render();
+if (user) call('list');
+</script>
+</body>
+</html>
