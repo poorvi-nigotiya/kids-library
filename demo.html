@@ -287,17 +287,21 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
 @media (max-width:600px) { .book-action { flex-basis:44px; width:44px; } }
 .greeting-controls { display:flex; flex-direction:column; align-items:flex-start; min-width:0; }
 .greeting-controls #change-code { padding-inline:0; text-align:left; }
+#hello:empty { display:none; }
+#header-request-access { min-height:44px; padding:0; background:none; border:0; color:var(--dark); text-decoration:underline; font-size:.9rem; font-weight:400; }
+#header-request-access:not(:disabled):hover { background:none; box-shadow:none; color:#123D27; }
 </style>
 </head>
 <body>
 <header class="site-header">
   <div class="wrap header-actions">
     <div class="greeting-controls">
+      <button id="header-request-access" type="button">Request access</button>
       <strong id="hello"></strong>
       <button id="change-code" type="button" hidden>Change passcode</button>
     </div>
     <div class="auth-controls">
-      <button id="open-login" type="button">Signup/SignIn</button>
+      <button id="open-login" type="button">Login</button>
       <button id="logout" type="button" hidden>Logout</button>
     </div>
   </div>
@@ -1412,6 +1416,7 @@ function render() {
   const readerReady = reader && !changing && !user?.mustChange;
   $('hello').textContent = signedIn ? 'Hi ' + (user.name || 'Admin') : '';
   $('open-login').hidden = signedIn;
+  $('header-request-access').hidden = signedIn;
   $('change-code').hidden = !reader || Boolean(changing || user?.mustChange);
   $('reader-navigation').hidden = !readerReady;
   $('nav-books').hidden = admin || (reader && !readerReady);
@@ -1493,6 +1498,7 @@ $('login-request-access').onclick = () => {
   $('reader-passcode').value = ''; $('admin-login').reset();
   $('msg').textContent = ''; render();
 };
+$('header-request-access').onclick = $('login-request-access').onclick;
 $('cancel-access').onclick = () => { guestMode = ''; $('access-form').reset(); render(); };
 $('access-form').onsubmit = async e => {
   e.preventDefault();
