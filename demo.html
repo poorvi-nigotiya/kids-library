@@ -259,6 +259,21 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
   #guest-actions button { flex:1; padding:6px 4px; }
   #add-panel[open] { padding:16px; }
 }
+
+/* Compact login controls and accessible text links */
+#open-access, #login-request-access, #show-admin {
+  background:none; border:0; color:var(--dark); text-decoration:underline;
+  font-size:.85rem; font-weight:400; padding:3px 5px; min-height:28px;
+}
+#open-access:not(:disabled):hover, #login-request-access:not(:disabled):hover, #show-admin:not(:disabled):hover {
+  background:none; box-shadow:none; color:#123D27;
+}
+.flat-select-row { display:flex; align-items:stretch; gap:8px; }
+.flat-select-row select { flex:1; min-width:0; }
+#reload-flats { flex:0 0 44px; width:44px; min-height:44px; padding:0; font-size:1.5rem; line-height:1; border-radius:12px; }
+.login-links { display:flex; flex-direction:column; align-items:center; gap:3px; text-align:center; }
+.login-links p { margin:0; font-size:.9rem; }
+#reader-submit { width:100%; }
 </style>
 </head>
 <body>
@@ -267,6 +282,7 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
     <strong id="hello"></strong>
     <div class="auth-controls">
       <button id="open-login" type="button">Login</button>
+      <button id="open-access" type="button">Request Access</button>
       <button id="logout" type="button" hidden>Logout</button>
       <button id="change-code" type="button" hidden>Change passcode</button>
     </div>
@@ -289,7 +305,6 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
       <button id="nav-mine" type="button">🎒 My books</button>
       <button id="nav-add" type="button">➕ Add book</button>
     </div>
-    <div id="guest-actions" hidden><button id="open-access" type="button">Request access</button></div>
     <button id="nav-admin" type="button" hidden>✅ Manage readers</button>
   </div>
 </nav>
@@ -298,19 +313,25 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
 
 <section id="login" hidden>
   <form id="reader-login">
-    <label class="details-field">Flat number
-      <select id="login-flat" required><option value="">Select your flat</option></select>
-    </label>
+    <div class="details-field">
+      <label for="login-flat">Flat number</label>
+      <div class="flat-select-row">
+        <select id="login-flat" required><option value="">Select your flat</option></select>
+        <button id="reload-flats" class="light" type="button" aria-label="Refresh flats" title="Refresh flats">↻</button>
+      </div>
+    </div>
     <label class="details-field">Passcode
       <input id="reader-passcode" type="password" maxlength="64" autocomplete="current-password" required>
     </label>
     <label id="account-picker" class="details-field" hidden>Your name
       <select id="login-account"></select>
     </label>
-    <button id="reader-submit">Log in</button>
+    <button id="reader-submit">Login</button>
+    <div class="login-links">
+      <button id="show-admin" type="button">Admin login</button>
+      <p>Do not have login? <button id="login-request-access" type="button">Request access</button></p>
+    </div>
   </form>
-  <button id="show-admin" class="light" type="button">Admin login</button>
-  <button id="reload-flats" class="light" type="button">Refresh flats</button>
   <form id="admin-login" hidden>
     <label class="details-field">Admin passcode
       <input id="admin-passcode" type="password" maxlength="128" autocomplete="current-password" required>
@@ -356,7 +377,6 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
 
 <main id="app" hidden>
   <div id="book-list-heading" class="top"><h2 id="book-list-title">Book list</h2><button id="refresh" class="light">Refresh</button></div>
-  <p id="initial-warning" hidden>Your initial passcode is your flat number. Change it to a private passcode.</p>
   <details id="add-panel">
     <summary>Add a book</summary>
     <h2>➕ Add a book</h2>
@@ -1376,12 +1396,11 @@ function render() {
   $('hello').textContent = signedIn ? 'Hi ' + (user.name || 'Admin') : '';
   $('open-login').hidden = signedIn;
   $('change-code').hidden = !reader || Boolean(changing || user?.mustChange);
-  $('guest-actions').hidden = signedIn;
+  $('open-access').hidden = signedIn;
   $('reader-navigation').hidden = !readerReady;
   $('nav-books').hidden = admin || (reader && !readerReady);
   $('nav-admin').hidden = !admin;
   $('nav-books').classList.toggle('active', !admin && (reader ? readerView === 'books' : !guestMode));
-  $('open-access').classList.toggle('active', !signedIn && guestMode === 'access');
   $('nav-mine').classList.toggle('active', readerView === 'mine');
   $('nav-add').classList.toggle('active', readerView === 'add');
   $('nav-admin').classList.toggle('active', admin);
@@ -1395,7 +1414,7 @@ function render() {
   $('admin-login').hidden = !adminMode;
   $('account-picker').hidden = loginMatches.length === 0;
   $('login-account').required = loginMatches.length > 0;
-  $('reader-submit').textContent = loginMatches.length ? 'Log in' : 'Log in';
+  $('reader-submit').textContent = 'Login';
   $('admin-panel').hidden = !admin;
   $('change-panel').hidden = !reader || !(changing || user?.mustChange);
   $('cancel-change').hidden = Boolean(user?.mustChange);
@@ -1409,7 +1428,6 @@ function render() {
     $('add-panel').hidden = !adding;
     $('add-panel').open = adding;
     $('book-list-title').textContent = readerView === 'mine' ? 'My books' : 'Book list';
-    $('initial-warning').hidden = !user.defaultPasscode;
     const q = $('search').value.toLowerCase();
     const shown = books.filter(b => (readerView !== 'mine' || isMe(b.ownerName, b.ownerFlat)) && (bookSearchText(b) + ' ' + b.ownerName + ' ' + b.ownerFlat).toLowerCase().includes(q))
       .sort((x, y) => x.title.localeCompare(y.title));
@@ -1466,6 +1484,7 @@ $('open-access').onclick = () => {
   $('reader-passcode').value = ''; $('admin-login').reset(); setMatches([]);
   $('msg').textContent = ''; render();
 };
+$('login-request-access').onclick = $('open-access').onclick;
 $('cancel-access').onclick = () => { guestMode = ''; $('access-form').reset(); render(); };
 $('access-form').onsubmit = async e => {
   e.preventDefault();
