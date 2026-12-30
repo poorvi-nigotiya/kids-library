@@ -17,7 +17,7 @@ id | title | ownerName | ownerFlat | borrowerName | borrowerFlat | from | to
 New headers (I–M):
 author | genre | language | recommendedAge | description
 
-Existing books and borrowing records are retained. The new fields will initially be blank on legacy entries. Title, genre and language are required for additions and edits; author, age and description (up to 300 characters) are optional. The owner can fill gaps via Edit details, even if the book is borrowed. The script refuses to overwrite unexpected data in the new columns.
+Existing books and borrowing records are retained. The new fields will initially be blank on legacy entries. Title and language are required for additions and edits; language defaults to English unless changed. Genre, author, age and description (up to 300 characters) are optional. The owner can fill gaps via Edit details, even if the book is borrowed. The script refuses to overwrite unexpected data in the new columns.
 
 ## Try the demo
 Open demo.html locally in a browser; passcode 1234; sample login Ravi / B-202. Try Anaya / A-304 or Myra / C-102 after logout to see other roles. It uses sample data, the actual backend logic with a browser-local sheet adapter, and localStorage (memory fallback). It does not contact Google. The demo is not a production security or multi-user concurrency test.

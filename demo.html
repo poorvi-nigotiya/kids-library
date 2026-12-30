@@ -136,10 +136,10 @@ function doPost(e) {
 
 function details(req) {
   const title = clean(req.title, 100), author = clean(req.author, 100);
-  const genre = clean(req.genre, 50), language = clean(req.language, 30);
+  const genre = clean(req.genre, 50), language = clean(req.language, 30) || 'English';
   const recommendedAge = clean(req.recommendedAge, 20), description = clean(req.description, 300);
   if (!title) throw new Error('Enter the book name');
-  if (!GENRES.includes(genre)) throw new Error('Select a genre');
+  if (genre && !GENRES.includes(genre)) throw new Error('Select a valid genre');
   if (!LANGUAGES.includes(language)) throw new Error('Select a language');
   if (recommendedAge && !AGES.includes(recommendedAge)) throw new Error('Select a valid recommended age');
   return { title, author, genre, language, recommendedAge, description };
@@ -347,14 +347,16 @@ function detailsForm(book, onCancel) {
     } else input.maxLength = max;
     if (key === 'description') input.rows = 3;
     input.required = required;
-    input.value = book?.[key] || '';
+    const initialValue = book?.[key] || (key === 'language' ? 'English' : '');
+    if (options) Array.from(input.options).forEach(option => { option.defaultSelected = option.value === initialValue; });
+    input.value = initialValue;
     fields[key] = input;
     wrapper.append(input);
     form.append(wrapper);
   }
   field('title', 'Book title', null, true, 100);
   field('author', 'Author', null, false, 100);
-  field('genre', 'Genre', GENRES, true);
+  field('genre', 'Genre', GENRES, false);
   field('language', 'Language', LANGUAGES, true);
   field('recommendedAge', 'Recommended age', AGES, false);
   field('description', 'Book description', null, false, 300);

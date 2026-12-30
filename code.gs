@@ -38,10 +38,10 @@ function doPost(e) {
 
 function details(req) {
   const title = clean(req.title, 100), author = clean(req.author, 100);
-  const genre = clean(req.genre, 50), language = clean(req.language, 30);
+  const genre = clean(req.genre, 50), language = clean(req.language, 30) || 'English';
   const recommendedAge = clean(req.recommendedAge, 20), description = clean(req.description, 300);
   if (!title) throw new Error('Enter the book name');
-  if (!GENRES.includes(genre)) throw new Error('Select a genre');
+  if (genre && !GENRES.includes(genre)) throw new Error('Select a valid genre');
   if (!LANGUAGES.includes(language)) throw new Error('Select a language');
   if (recommendedAge && !AGES.includes(recommendedAge)) throw new Error('Select a valid recommended age');
   return { title, author, genre, language, recommendedAge, description };
