@@ -274,6 +274,17 @@ body { display: flex; flex-direction: column; padding-bottom: 0; }
 .login-links { display:flex; flex-direction:column; align-items:center; gap:3px; text-align:center; }
 .login-links p { margin:0; font-size:.9rem; }
 #reader-submit { width:100%; }
+
+/* Compact owner actions, aligned with the book title. */
+.card-title { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
+.card-title h3 { flex:1; min-width:0; padding-top:4px; }
+.book-actions { display:flex; align-items:center; flex:0 0 auto; gap:2px; }
+.book-action { display:inline-flex; align-items:center; justify-content:center; flex:0 0 38px; width:38px; min-height:44px; padding:0; background:transparent; border:0; border-radius:10px; color:var(--dark); }
+.book-action svg { width:20px; height:20px; display:block; }
+.book-action:not(:disabled):hover { background:#E8F3E2; box-shadow:none; }
+.book-action.remove-action { color:#A34332; }
+.book-action.remove-action:not(:disabled):hover { background:#FCE5DE; }
+@media (max-width:600px) { .book-action { flex-basis:44px; width:44px; } }
 </style>
 </head>
 <body>
@@ -498,6 +509,22 @@ function button(text, onClick, className) {
   return b;
 }
 
+function bookAction(kind, label, onClick) {
+  const b = button('', onClick, 'book-action' + (kind === 'remove' ? ' remove-action' : ''));
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  const ns = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(ns, 'svg');
+  for (const [key, value] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.8','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false'})) icon.setAttribute(key, value);
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', kind === 'edit'
+    ? 'M14 5l5 5M4 20l1.3-5.3L16.4 3.6a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L9.3 18.7 4 20z'
+    : 'M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7M14 10v7');
+  icon.append(path);
+  b.append(icon);
+  return b;
+}
+
 function isoDate(daysAhead = 0) {
   const d = new Date();
   d.setDate(d.getDate() + daysAhead);
@@ -563,17 +590,26 @@ function detailsForm(book, onCancel) {
 function card(book) {
   const box = el('div', '', 'card');
   const mine = isMe(book.ownerName, book.ownerFlat);
-  box.append(el('h3', book.title));
+  const title = el('h3', book.title);
+  const header = el('div', '', 'card-title');
+  const ownerActions = el('div', '', 'book-actions');
+  header.append(title);
+  if (mine) header.append(ownerActions);
+  box.append(header);
   if (book.author) box.append(el('p', 'Author: ' + book.author));
   const meta = [book.genre, book.language, book.recommendedAge ? 'Age ' + book.recommendedAge : ''].filter(Boolean);
   if (meta.length) box.append(el('p', meta.join(' · ')));
   if (book.description) box.append(el('p', book.description));
   box.append(el('p', mine ? `Your book (${book.ownerName} · ${book.ownerFlat})` : `Owner: ${book.ownerName} (${book.ownerFlat})`));
   if (mine) {
-    const edit = button('Edit details', () => { edit.hidden = true; editForm.hidden = false; }, 'light');
+    const edit = bookAction('edit', 'Edit details', () => { edit.hidden = true; editForm.hidden = false; });
     const editForm = detailsForm(book, () => { editForm.hidden = true; edit.hidden = false; });
     editForm.hidden = true;
-    box.append(edit, editForm);
+    ownerActions.append(edit);
+    if (!isBlocked(book)) {
+      ownerActions.append(bookAction('remove', 'Remove book', () => confirm(`Remove "${book.title}"?`) && call('remove', { id: book.id })));
+    }
+    box.append(editForm);
   }
 
   if (isBlocked(book)) {
@@ -609,9 +645,6 @@ function card(book) {
   }
 
   box.append(el('p', 'Available', 'free'));
-  if (mine) {
-    box.append(button('Remove', () => confirm(`Remove "${book.title}"?`) && call('remove', { id: book.id }), 'light'));
-  }
 
   const open = button(mine ? 'Mark as borrowed' : 'Borrow', () => {
     from.value = from.min = today();
