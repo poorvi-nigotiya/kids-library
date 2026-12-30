@@ -334,6 +334,12 @@ body.guest-view .hero { padding-top:12px; }
 .site-footer #change-code { color:#fff; padding:4px 8px; min-height:36px; margin:0 0 4px; font-size:.9rem; }
 .site-footer #change-code:not(:disabled):hover { color:var(--sun); }
 .password-hint { font-size:.85rem; color:var(--muted); margin:0; }
+/* Availability directly beneath the title, before the book metadata. */
+.card-title-copy { flex:1; min-width:0; }
+.card-title-copy h3 { padding-top:0; margin-bottom:4px; }
+.card .book-status, #guest-list .card .book-status { margin:0 0 8px; padding:3px 10px; font-size:.85rem; }
+.card .borrowed-dates { margin-top:8px; color:var(--muted); }
+#guest-list .card h3 { margin-bottom:4px; }
 </style>
 </head>
 <body>
@@ -1341,9 +1347,12 @@ function card(book) {
   const box = el('div', '', 'card');
   const mine = isMe(book.ownerName, book.ownerFlat);
   const title = el('h3', book.title);
+  const blocked = isBlocked(book);
   const header = el('div', '', 'card-title');
+  const titleCopy = el('div', '', 'card-title-copy');
   const ownerActions = el('div', '', 'book-actions');
-  header.append(title);
+  titleCopy.append(title, el('p', blocked ? 'Borrowed' : 'Available', 'book-status ' + (blocked ? 'taken' : 'free')));
+  header.append(titleCopy);
   if (mine) header.append(ownerActions);
   box.append(header);
   if (book.author) box.append(el('p', 'Author: ' + book.author));
@@ -1356,16 +1365,16 @@ function card(book) {
     const editForm = detailsForm(book, () => { editForm.hidden = true; edit.hidden = false; });
     editForm.hidden = true;
     ownerActions.append(edit);
-    if (!isBlocked(book)) {
+    if (!blocked) {
       ownerActions.append(bookAction('remove', 'Remove book', () => confirm(`Remove "${book.title}"?`) && call('remove', { id: book.id })));
     }
     box.append(editForm);
   }
 
-  if (isBlocked(book)) {
+  if (blocked) {
     const who = isMe(book.borrowerName, book.borrowerFlat) ? 'you' : (book.borrowerName || 'Unknown borrower') + (book.borrowerFlat ? ` (${book.borrowerFlat})` : '');
     box.append(
-      el('p', `Blocked from ${nice(book.from)}${book.to ? ' to ' + nice(book.to) : ''}`, 'taken'),
+      el('p', `Blocked from ${nice(book.from)}${book.to ? ' to ' + nice(book.to) : ''}`, 'borrowed-dates'),
       el('p', `Borrowed by ${who}${book.to && book.to < today() ? ' · Overdue' : ''}`));
     if (mine || isMe(book.borrowerName, book.borrowerFlat)) {
       const returnForm = el('form');
@@ -1394,7 +1403,6 @@ function card(book) {
     return box;
   }
 
-  box.append(el('p', 'Available', 'free'));
 
   const open = button(mine ? 'Mark as borrowed' : 'Borrow', () => {
     from.value = from.min = today();
@@ -1450,12 +1458,11 @@ function card(book) {
 
 function guestCard(book) {
   const box = el('div', '', 'card');
-  box.append(el('h3', book.title));
+  box.append(el('h3', book.title), el('p', book.available ? 'Available' : 'Borrowed', 'book-status ' + (book.available ? 'free' : 'taken')));
   if (book.author) box.append(el('p', 'Author: ' + book.author));
   const meta = [book.genre, book.language, book.recommendedAge ? 'Age ' + book.recommendedAge : ''].filter(Boolean);
   if (meta.length) box.append(el('p', meta.join(' · ')));
   if (book.description) box.append(el('p', book.description));
-  box.append(el('p', book.available ? 'Available' : 'Borrowed', book.available ? 'free' : 'taken'));
   return box;
 }
 function bookSearchText(book) {
